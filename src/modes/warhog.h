@@ -5,6 +5,7 @@
 #include <Arduino.h>
 #include <atomic>
 #include <vector>
+#include <FS.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -74,14 +75,17 @@ private:
     static void scanTask(void* pvParameters);
     static void processScanResults();
     
-    // File helpers - write directly per-network
+    // File helpers. The per-network writers take an already-open FILE_APPEND
+    // handle: processScanResults() opens each file once per scan and writes
+    // every row to it, instead of open/close per network (each close flushes
+    // the FAT over SPI, which stalled the main loop/UI for seconds per scan).
     static bool ensureCSVFileReady();
     static bool ensureWigleFileReady();
     static void checkWigleFileRotation();
-    static void appendCSVEntry(const uint8_t* bssid, const char* ssid,
+    static void appendCSVEntry(fs::File& f, const uint8_t* bssid, const char* ssid,
                                int8_t rssi, uint8_t channel, wifi_auth_mode_t auth,
                                double lat, double lon, double alt);
-    static void appendWigleEntry(const uint8_t* bssid, const char* ssid,
+    static void appendWigleEntry(fs::File& f, const uint8_t* bssid, const char* ssid,
                                  int8_t rssi, uint8_t channel, wifi_auth_mode_t auth,
                                  double lat, double lon, double alt, double accuracy);
     

@@ -528,15 +528,11 @@ bool WarhogMode::ensureCSVFileReady() {
     return true;
 }
 
-// Append single network to CSV file
-void WarhogMode::appendCSVEntry(const uint8_t* bssid, const char* ssid,
+// Append single network row to an already-open CSV handle.
+// The caller owns the handle (opened once per scan) and closes it.
+void WarhogMode::appendCSVEntry(fs::File& f, const uint8_t* bssid, const char* ssid,
                                  int8_t rssi, uint8_t channel, wifi_auth_mode_t auth,
                                  double lat, double lon, double alt) {
-    if (!ensureCSVFileReady()) return;
-    
-    File f = openFileWithRetry(currentFilename, FILE_APPEND);
-    if (!f) return;
-
     f.printf("%02X:%02X:%02X:%02X:%02X:%02X,",
             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
     writeCSVField(f, ssid);
@@ -544,7 +540,6 @@ void WarhogMode::appendCSVEntry(const uint8_t* bssid, const char* ssid,
     f.printf("%d,%d,%s,%.6f,%.6f,%.1f,%lu\n",
             rssi, channel, authModeToString(auth),
             lat, lon, alt, millis());
-    f.close();
 }
 
 // Check if WiGLE file needs rotation due to size
@@ -632,15 +627,11 @@ static int channelToFrequency(uint8_t channel) {
     return 0;
 }
 
-// Append single network to WiGLE file
-void WarhogMode::appendWigleEntry(const uint8_t* bssid, const char* ssid,
+// Append single network row to an already-open WiGLE handle.
+// The caller owns the handle (opened once per scan) and closes it.
+void WarhogMode::appendWigleEntry(fs::File& f, const uint8_t* bssid, const char* ssid,
                                    int8_t rssi, uint8_t channel, wifi_auth_mode_t auth,
                                    double lat, double lon, double alt, double accuracy) {
-    if (!ensureWigleFileReady()) return;
-    
-    File f = openFileWithRetry(currentWigleFilename, FILE_APPEND);
-    if (!f) return;
-    
     // MAC (BSSID with colons)
     f.printf("%02X:%02X:%02X:%02X:%02X:%02X,",
             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
@@ -687,8 +678,6 @@ void WarhogMode::appendWigleEntry(const uint8_t* bssid, const char* ssid,
     
     // RCOIs (empty), MfgrId (empty), Type (WIFI)
     f.println(",,WIFI");
-    
-    f.close();
 }
 
 void WarhogMode::processScanResults() {
@@ -711,7 +700,27 @@ void WarhogMode::processScanResults() {
     
     uint32_t newThisScan = 0;
     uint32_t geotaggedThisScan = 0;
-    
+
+    // Open both wardrive files ONCE for this scan. Writing every row to a held
+    // handle and closing once replaces ~2 open+close cycles per network (each
+    // close flushes the FAT/dir entry over SPI) with just 2 per scan. This is
+    // the fix for the multi-second WARHOG UI freeze: result processing ran on
+    // the main loop, so ~80-98 FAT flushes per scan stalled the display.
+    // All row writes below are gated on filesReady.
+    File csvFile, wigleFile;
+    bool filesReady = false;
+    if (Config::isSDAvailable() && hasGPS) {
+        if (ensureCSVFileReady() && ensureWigleFileReady()) {
+            csvFile = openFileWithRetry(currentFilename, FILE_APPEND);
+            wigleFile = openFileWithRetry(currentWigleFilename, FILE_APPEND);
+            filesReady = (bool)csvFile && (bool)wigleFile;
+            if (!filesReady) {
+                if (csvFile) csvFile.close();
+                if (wigleFile) wigleFile.close();
+            }
+        }
+    }
+
     // Process each network with periodic yield to prevent WDT issues
     for (int i = 0; i < n; i++) {
         // Yield periodically during long processing loops to prevent WDT
@@ -779,23 +788,21 @@ void WarhogMode::processScanResults() {
                 break;
         }
         
-        // Write to files based on GPS status
-        if (Config::isSDAvailable()) {
-            if (hasGPS) {
-                // Full wardriving: both CSV, WiGLE, and ML
-                appendCSVEntry(bssidPtr, ssid, rssi, channel, authmode,
-                              gpsData.latitude, gpsData.longitude, gpsData.altitude);
-                
-                // WiGLE format export (HDOP * 5 as rough accuracy estimate in meters)
-                double accuracy = gpsData.hdop > 0 ? gpsData.hdop * 5.0 : 10.0;
-                if (gpsData.coasting && accuracy < 30.0) accuracy = 30.0;
-                appendWigleEntry(bssidPtr, ssid, rssi, channel, authmode,
-                                gpsData.latitude, gpsData.longitude, gpsData.altitude, accuracy);
-                
-                savedCount++;
-                geotaggedThisScan++;
-                XP::addXP(XPEvent::WARHOG_LOGGED);  // +2 XP for geotagged network
-            }
+        // Write to the per-scan file handles (only open when SD + GPS present).
+        if (filesReady) {
+            // Full wardriving: both raw CSV and WiGLE formats
+            appendCSVEntry(csvFile, bssidPtr, ssid, rssi, channel, authmode,
+                          gpsData.latitude, gpsData.longitude, gpsData.altitude);
+
+            // WiGLE format export (HDOP * 5 as rough accuracy estimate in meters)
+            double accuracy = gpsData.hdop > 0 ? gpsData.hdop * 5.0 : 10.0;
+            if (gpsData.coasting && accuracy < 30.0) accuracy = 30.0;
+            appendWigleEntry(wigleFile, bssidPtr, ssid, rssi, channel, authmode,
+                            gpsData.latitude, gpsData.longitude, gpsData.altitude, accuracy);
+
+            savedCount++;
+            geotaggedThisScan++;
+            XP::addXP(XPEvent::WARHOG_LOGGED);  // +2 XP for geotagged network
         }
     }
 
@@ -876,13 +883,13 @@ void WarhogMode::processScanResults() {
                     break;
             }
 
-            if (Config::isSDAvailable() && hasGPS) {
-                appendCSVEntry(cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
+            if (filesReady) {
+                appendCSVEntry(csvFile, cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
                                gpsData.latitude, gpsData.longitude, gpsData.altitude);
 
                 double accuracy = gpsData.hdop > 0 ? gpsData.hdop * 5.0 : 10.0;
                 if (gpsData.coasting && accuracy < 30.0) accuracy = 30.0;
-                appendWigleEntry(cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
+                appendWigleEntry(wigleFile, cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
                                  gpsData.latitude, gpsData.longitude, gpsData.altitude, accuracy);
 
                 savedCount++;
@@ -892,12 +899,18 @@ void WarhogMode::processScanResults() {
         }
     }
     
+    // Close the per-scan handles — one flush each, instead of per network.
+    if (filesReady) {
+        csvFile.close();
+        wigleFile.close();
+    }
+
     // Trigger mood update if we found new networks
     if (newThisScan > 0) {
         Mood::onWarhogFound(nullptr, 0);
         SDLOG("WARHOG", "Found %lu new (%lu geotagged)", newThisScan, geotaggedThisScan);
     }
-    
+
     WiFi.scanDelete();
 }
 
