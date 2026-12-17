@@ -100,15 +100,17 @@ private:
     bool bootModeFreeRange = false;  // boot into FREE RANGE supervisor
 
     // FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix),
-    // by GPS Doppler ground speed (see porkchop.cpp)
+    // by GPS net displacement from an anchor point (see porkchop.cpp)
     bool freeRangeActive = false;
     uint32_t frLastCheck = 0;
     uint32_t frNoFixSince = 0;
-    uint32_t frFixSettleUntil = 0;   // ignore speed until this time after a (re)acquire
+    uint32_t frFixSettleUntil = 0;   // ignore position until this time after a (re)acquire
     bool     frHadFix = false;       // fix present last poll (detects re-acquisition)
-    uint32_t frMovingSince = 0;      // sustained-movement debounce start
-    uint32_t frStillSince = 0;       // sustained-stillness debounce start
-    float    frHeadingRef = 0;       // bearing locked when the movement candidate armed
+    uint32_t frMovingSince = 0;      // DNH: how long we've been beyond FR_DEPART_M from the anchor
+    uint32_t frStillSince = 0;       // WARHOG: how long we've stayed within FR_PROGRESS_M of the anchor
+    bool     frAnchorValid = false;  // anchor lat/lon are set
+    double   frAnchorLat = 0;        // reference point: park spot (DNH) / last progress point (WARHOG)
+    double   frAnchorLon = 0;
     void enableFreeRange();
     void updateFreeRange();
     
