@@ -640,8 +640,11 @@
         displacement, distc = metres x100, to retune):
         - >= 50 m from the park spot, HELD ~10s      -> WARHOG
           (bounded indoor drift falls back by ~5s; the long hold rejects it)
-        - in WARHOG: cover >= 50 m and the anchor advances with you;
-          stay within 50 m of it for ~20s             -> DO NO HAM
+        - in WARHOG: cover >= 25 m and the anchor advances with you;
+          stay within 25 m of it for ~45s             -> DO NO HAM
+          (the 25 m / 45 s pair = an implied 2 km/h floor: below that you
+          read as parked. 50 m / 20 s implied 9 km/h, above walking pace,
+          so WARHOG flapped on/off during a walk -- this keeps it sticky.)
         - no/lost/junk fix >= 15s                     -> DO NO HAM (parked)
         a fix must be usable to count: >= 5 sats and HDOP <= 3.0. a cold
         junk fix (4 sats, HDOP 4.8) once ran its position away ~84 m and
