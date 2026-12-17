@@ -302,6 +302,13 @@ static const uint32_t FR_STILL_MS          = 20000;   // WARHOG: within FR_PROGR
 static const uint32_t FR_SETTLE_MS         = 5000;    // ignore position briefly after a (re)acquire
 static const uint32_t FR_NOFIX_DNH_MS      = 15000;   // sustained no/lost fix => DO NO HAM
 static const uint32_t FR_POLL_MS           = 1000;    // evaluation cadence
+// Usable-fix gate: a cold-start junk fix (4 sats, HDOP 4.8) made the position run away ~84 m in
+// a straight line and false-promoted before the fix dropped entirely. A real fix here is 5-6
+// sats / HDOP <= 2.3; junk ones were HDOP 4.8 and 7.4. Below this gate the fix is treated as "no
+// usable fix": the anchor is not seated and nothing promotes (a sustained junk fix still demotes
+// to DO NO HAM via the no-fix path).
+static const uint8_t  FR_MIN_SATS          = 5;       // need >= this many satellites to trust position
+static const uint16_t FR_MAX_HDOP          = 300;     // HDOP (hundredths) must be <= 3.00
 
 // Great-circle metres between two lat/lon points (haversine).
 static double frHaversineM(double lat1, double lon1, double lat2, double lon2) {
@@ -351,10 +358,13 @@ void Porkchop::updateFreeRange() {
     if (!GPS::isActive()) GPS::ensureContinuousMode();
 
     GPSData g = GPS::getData();
-    bool haveFix = g.fix && !g.coasting;
+    // A fix must also be usable: a cold-start 4-sat / HDOP 4.8 solution reports fix=true but its
+    // position runs away, so gate on quality and treat a junk fix like no fix at all.
+    bool usable = g.fix && !g.coasting &&
+                  (g.satellites >= FR_MIN_SATS) && (g.hdop > 0) && (g.hdop <= FR_MAX_HDOP);
 
-    if (!haveFix) {
-        // No/lost/coasting fix: speed is meaningless. Sustained loss => DO NO HAM
+    if (!usable) {
+        // No/lost/coasting/junk fix: position is meaningless. Sustained loss => DO NO HAM
         // (indoors/parked), but don't drop on a brief dropout (e.g. urban canyon).
         if (!frNoFixSince) frNoFixSince = now;
         frHadFix = false;
