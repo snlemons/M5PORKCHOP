@@ -289,13 +289,14 @@ void Porkchop::init() {
 // which rejects a one-sample position spike) => WARHOG; in WARHOG, staying within FR_PROGRESS_M
 // of the anchor for FR_STILL_MS => DO NO HAM.
 //
-// Radii sized from on-device data (distc = metres x100 in the debug log): lying still indoors on
-// a sagging fix (down to 6 sats / HDOP 2.0), the position estimate wandered a ~7..40 m cloud and
-// false-promoted three times at 31/41/32 m. So the indoor scatter ceiling is ~40 m. Real travel
-// covers hundreds of metres, so the thresholds sit well above the scatter, not inside it. (Slow
-// walking indoors is ~40 m too, so it can read as scatter until you clear the radius or get
-// outdoors, where the fix tightens and scatter collapses — an accepted GPS limit.) Still tunable.
-static const double   FR_DEPART_M          = 75.0;    // got this far from the park spot => moving
+// Radii sized from on-device data (distc = metres x100 in the debug log). Over an hour of lying
+// still indoors -- 3873 polls that pass the usable-fix gate -- net displacement from the anchor
+// was: median 8.7 m, 99th pct 25.3 m, max 33.6 m, and NEVER reached 40 m. (The junk-fix gate
+// above removes the cold-start outlier that once ran to 84 m.) So the real gated scatter ceiling
+// is ~34 m; real travel covers hundreds of metres. FR_DEPART_M sits ~1.5x above that ceiling, and
+// the sustain means a lone spike can't trip it. (Slow walking indoors reads like scatter until you
+// clear the radius or get outdoors, where the fix tightens and scatter collapses -- a GPS limit.)
+static const double   FR_DEPART_M          = 50.0;    // got this far from the park spot => moving
 static const uint32_t FR_DEPART_MS         = 5000;    // ...and stayed out this long (reject spikes)
 static const double   FR_PROGRESS_M        = 50.0;    // WARHOG: moved this far from anchor => still going
 static const uint32_t FR_STILL_MS          = 20000;   // WARHOG: within FR_PROGRESS_M this long => parked
