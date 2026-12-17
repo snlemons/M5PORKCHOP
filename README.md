@@ -638,7 +638,10 @@
           (the stay-out window rejects a one-sample position spike)
         - in WARHOG: cover >= 50 m and the anchor advances with you;
           stay within 50 m of it for ~20s             -> DO NO HAM
-        - no/lost fix >= 15s                          -> DO NO HAM (parked)
+        - no/lost/junk fix >= 15s                     -> DO NO HAM (parked)
+        a fix must be usable to count: >= 5 sats and HDOP <= 3.0. a cold
+        junk fix (4 sats, HDOP 4.8) once ran its position away ~84 m and
+        false-promoted, so sub-gate fixes are treated as no fix at all.
         a short settle after a GPS (re)acquire ignores startup garbage and
         re-seats the anchor fresh.
         keeps GPS awake while active so motion is sensed even in
