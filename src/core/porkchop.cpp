@@ -321,6 +321,11 @@ static double frHaversineM(double lat1, double lon1, double lat2, double lon2) {
 }
 
 void Porkchop::enableFreeRange() {
+#ifdef FREERANGE_DEBUG
+    // Debug build self-enables SD logging: the SD LOG settings toggle is unreachable in the
+    // stock menu (no category opens GROUP_LOG), so there is no other way to turn it on.
+    if (!SDLog::isEnabled()) SDLog::setEnabled(true);
+#endif
     if (!GPS::isActive()) GPS::ensureContinuousMode();  // FREE RANGE needs GPS alive to sense movement
     frLastCheck = millis();
     frNoFixSince = 0;
@@ -425,15 +430,18 @@ void Porkchop::updateFreeRange() {
 
     double dist = frHaversineM(frBufLat[ref], frBufLon[ref], g.latitude, g.longitude);
 #ifdef FREERANGE_DEBUG
-    SDLog::log("FRRNG", "eval sats=%u hdop=%u net=%dm mode=%s",
+    SDLog::log("FRRNG", "eval sats=%u hdop=%u net=%dm mode=%s free=%u largest=%u",
                (unsigned)g.satellites, (unsigned)g.hdop, (int)(dist + 0.5),
-               currentMode == PorkchopMode::WARHOG_MODE ? "WARHOG" : "DNH");
+               currentMode == PorkchopMode::WARHOG_MODE ? "WARHOG" : "DNH",
+               (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
 
     if (dist >= FR_MOVE_DIST_M) {
         if (currentMode == PorkchopMode::DNH_MODE) {
 #ifdef FREERANGE_DEBUG
-            SDLog::log("FRRNG", "net=%dm >= %dm -> WARHOG", (int)(dist + 0.5), (int)FR_MOVE_DIST_M);
+            SDLog::log("FRRNG", "net=%dm >= %dm -> WARHOG (free=%u largest=%u)",
+                       (int)(dist + 0.5), (int)FR_MOVE_DIST_M,
+                       (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
             Display::showToast("FREE RANGE > WARHOG", 2000);
             setMode(PorkchopMode::WARHOG_MODE);
@@ -442,7 +450,9 @@ void Porkchop::updateFreeRange() {
     } else if (dist <= FR_STILL_DIST_M) {
         if (currentMode == PorkchopMode::WARHOG_MODE) {
 #ifdef FREERANGE_DEBUG
-            SDLog::log("FRRNG", "net=%dm <= %dm -> DO NO HAM", (int)(dist + 0.5), (int)FR_STILL_DIST_M);
+            SDLog::log("FRRNG", "net=%dm <= %dm -> DO NO HAM (free=%u largest=%u)",
+                       (int)(dist + 0.5), (int)FR_STILL_DIST_M,
+                       (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
             Display::showToast("FREE RANGE > DO NO HAM", 2000);
             setMode(PorkchopMode::DNH_MODE);
