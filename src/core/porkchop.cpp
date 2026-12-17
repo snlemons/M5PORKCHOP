@@ -287,11 +287,17 @@ void Porkchop::init() {
 // around the true point while still, whereas real travel accumulates net displacement that keeps
 // growing. So: in DNH, getting FR_DEPART_M from the park spot (and staying out FR_DEPART_MS,
 // which rejects a one-sample position spike) => WARHOG; in WARHOG, staying within FR_PROGRESS_M
-// of the anchor for FR_STILL_MS => DO NO HAM. Radii are provisional — the debug log prints net
-// displacement each poll (distc = metres x100) so they can be sized from the real indoor scatter.
-static const double   FR_DEPART_M          = 30.0;    // got this far from the park spot => moving
-static const uint32_t FR_DEPART_MS         = 4000;    // ...and stayed out this long (reject spikes)
-static const double   FR_PROGRESS_M        = 25.0;    // WARHOG: moved this far from anchor => still going
+// of the anchor for FR_STILL_MS => DO NO HAM.
+//
+// Radii sized from on-device data (distc = metres x100 in the debug log): lying still indoors on
+// a sagging fix (down to 6 sats / HDOP 2.0), the position estimate wandered a ~7..40 m cloud and
+// false-promoted three times at 31/41/32 m. So the indoor scatter ceiling is ~40 m. Real travel
+// covers hundreds of metres, so the thresholds sit well above the scatter, not inside it. (Slow
+// walking indoors is ~40 m too, so it can read as scatter until you clear the radius or get
+// outdoors, where the fix tightens and scatter collapses — an accepted GPS limit.) Still tunable.
+static const double   FR_DEPART_M          = 75.0;    // got this far from the park spot => moving
+static const uint32_t FR_DEPART_MS         = 5000;    // ...and stayed out this long (reject spikes)
+static const double   FR_PROGRESS_M        = 50.0;    // WARHOG: moved this far from anchor => still going
 static const uint32_t FR_STILL_MS          = 20000;   // WARHOG: within FR_PROGRESS_M this long => parked
 static const uint32_t FR_SETTLE_MS         = 5000;    // ignore position briefly after a (re)acquire
 static const uint32_t FR_NOFIX_DNH_MS      = 15000;   // sustained no/lost fix => DO NO HAM
