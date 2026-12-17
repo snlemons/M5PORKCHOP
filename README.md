@@ -620,18 +620,18 @@
         - STILL / no fix   -> DO NO HAM  (zero TX. passive capture.)
 
     MOVEMENT DETECTION (GPS ground speed):
-        the AT6558 reports Doppler-measured ground speed, spec'd under
-        0.1 m/s. that velocity is its own measurement, so it reads ~0
-        when you're still even while the position fix wanders 10-17m on
-        indoor multipath. position alone can't tell a slow walk from
-        that wander; speed can, and reacts in seconds instead of a
-        full window.
+        the AT6558 reports Doppler ground speed, spec'd under 0.1 m/s
+        in open sky. indoors it's noisier -- multipath can fake up to
+        ~2.4 km/h with a healthy-looking fix -- so speed alone isn't
+        enough. a promotion also needs a good fix and a steady bearing:
+        a real walk holds its heading, multipath wander swings it.
 
         thresholds (tunable):
-        - speed >= 2 km/h, held ~4s   -> WARHOG
-        - speed <  1 km/h, held ~15s  -> DO NO HAM
-        - 1-2 km/h                    -> hold current mode (deadband)
-        - no/lost fix >= 15s          -> DO NO HAM (indoors / parked)
+        - speed >= 3 km/h, held ~6s, good fix (>=5 sats, HDOP <= 5.0),
+          steady bearing (<45 deg swing)  -> WARHOG
+        - speed <  1 km/h, held ~15s        -> DO NO HAM
+        - 1-3 km/h                          -> hold current mode (deadband)
+        - no/lost fix >= 15s                -> DO NO HAM (indoors / parked)
         a short settle after a GPS (re)acquire ignores startup garbage.
         keeps GPS awake while active so motion is sensed even in
         DO NO HAM (WARHOG's power-save sleep is overridden here).
