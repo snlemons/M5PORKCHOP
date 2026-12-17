@@ -22,7 +22,6 @@
 #include "../modes/do_no_ham.h"
 #include "../modes/warhog.h"
 #include "../gps/gps.h"
-#include <math.h>
 #include "../modes/piggy_blues.h"
 #include "../modes/spectrum.h"
 #include "../modes/pigsync_mode.h"
@@ -279,46 +278,18 @@ void Porkchop::init() {
 }
 
 // ---- FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix) ----
-// Detection is by NET GPS displacement over a SLIDING trailing window, not speed:
-// stationary jitter is ~centered on the true position so net travel stays small, while
-// walking (even slow) accumulates steady net distance. The window slides every poll
-// (ring buffer of recent fixes) so movement is caught regardless of timing alignment.
-// Thresholds are starting points — tune after real walk/stationary tests to the Cap
-// LoRa patch antenna's jitter floor.
-static const uint32_t FR_WINDOW_MS    = 10000;   // trailing window length
-static const double   FR_MOVE_DIST_M  = 8.0;     // net move over window => WARHOG (~0.8 m/s / 2.9 km/h)
-static const double   FR_STILL_DIST_M = 4.0;     // net move over window => DO NO HAM
-                                                  // (between the two = deadband, hold current mode)
-static const uint32_t FR_NOFIX_DNH_MS = 15000;   // sustained no/lost fix => DO NO HAM
-static const uint32_t FR_POLL_MS      = 1000;    // GPS sampling / evaluation cadence
-static const uint32_t FR_SETTLE_MS    = 15000;   // after a (re)acquire, ignore movement this long:
-                                                  // the first fixes converge by several metres and
-                                                  // would read as phantom travel
-static const double   FR_TELEPORT_M   = 1000.0;  // single-poll jump beyond this = GPS glitch, reject
-
-// Ring buffer of recent fixes (file-static: a single FREE RANGE instance exists).
-static const int FR_SAMPLES = 20;                // ~20 s of history at 1 Hz (> window)
-static uint32_t frBufT[FR_SAMPLES];
-static double   frBufLat[FR_SAMPLES];
-static double   frBufLon[FR_SAMPLES];
-static int      frBufHead = 0;                   // next write slot
-static int      frBufCount = 0;                  // valid samples (<= FR_SAMPLES)
-
-static void frBufReset() { frBufHead = 0; frBufCount = 0; }
-static void frBufPush(uint32_t t, double lat, double lon) {
-    frBufT[frBufHead] = t; frBufLat[frBufHead] = lat; frBufLon[frBufHead] = lon;
-    frBufHead = (frBufHead + 1) % FR_SAMPLES;
-    if (frBufCount < FR_SAMPLES) frBufCount++;
-}
-
-static double frHaversineM(double lat1, double lon1, double lat2, double lon2) {
-    const double R = 6371000.0;
-    double dLat = (lat2 - lat1) * M_PI / 180.0;
-    double dLon = (lon2 - lon1) * M_PI / 180.0;
-    double a = sin(dLat / 2) * sin(dLat / 2) +
-               cos(lat1 * M_PI / 180.0) * cos(lat2 * M_PI / 180.0) * sin(dLon / 2) * sin(dLon / 2);
-    return R * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
-}
+// Detection is by GPS ground speed (Doppler-derived; AT6558 spec <0.1 m/s), NOT position
+// displacement: a held fix wanders 10-17 m while stationary, but Doppler speed stays ~0, so
+// speed cleanly separates "parked" from even a slow walk (~2.5 km/h) and reacts in seconds.
+// Thresholds are starting points — tune from the SD log (speed is logged as spdc = km/h x100).
+static const float    FR_MOVE_ON_KMH       = 2.0f;    // >= this, sustained => WARHOG
+static const float    FR_MOVE_OFF_KMH      = 1.0f;    // <  this, sustained => DO NO HAM
+                                                       // (between = deadband, hold current mode)
+static const uint32_t FR_MOVE_DEBOUNCE_MS  = 4000;    // sustained movement before -> WARHOG
+static const uint32_t FR_STILL_DEBOUNCE_MS = 15000;   // sustained stillness before -> DO NO HAM
+static const uint32_t FR_SETTLE_MS         = 5000;    // ignore speed briefly after a (re)acquire
+static const uint32_t FR_NOFIX_DNH_MS      = 15000;   // sustained no/lost fix => DO NO HAM
+static const uint32_t FR_POLL_MS           = 1000;    // evaluation cadence
 
 void Porkchop::enableFreeRange() {
 #ifdef FREERANGE_DEBUG
@@ -331,10 +302,10 @@ void Porkchop::enableFreeRange() {
     frNoFixSince = 0;
     frFixSettleUntil = 0;
     frHadFix = false;       // first fix after enable is treated as a (re)acquire -> settles first
-    frHavePrev = false;
-    frBufReset();
+    frMovingSince = 0;
+    frStillSince = 0;
     Display::showToast("FREE RANGE: AUTO", 2500);
-    setMode(PorkchopMode::DNH_MODE);   // start passive (safe default); window flips to WARHOG on travel
+    setMode(PorkchopMode::DNH_MODE);   // start passive (safe default); speed promotes to WARHOG
     freeRangeActive = true;            // set AFTER setMode (which clears it for non-WARHOG/DNH targets)
 }
 
@@ -359,12 +330,12 @@ void Porkchop::updateFreeRange() {
     bool haveFix = g.fix && !g.coasting;
 
     if (!haveFix) {
-        // No/lost/coasting fix: can't measure displacement. Sustained loss => DO NO HAM
+        // No/lost/coasting fix: speed is meaningless. Sustained loss => DO NO HAM
         // (indoors/parked), but don't drop on a brief dropout (e.g. urban canyon).
         if (!frNoFixSince) frNoFixSince = now;
-        frBufReset();
-        frHadFix = false;     // next fix is a (re)acquire -> must settle before arming
-        frHavePrev = false;
+        frHadFix = false;
+        frMovingSince = 0;
+        frStillSince = 0;
         if (currentMode == PorkchopMode::WARHOG_MODE && now - frNoFixSince >= FR_NOFIX_DNH_MS) {
 #ifdef FREERANGE_DEBUG
             SDLog::log("FRRNG", "no fix %us -> DO NO HAM", (unsigned)((now - frNoFixSince) / 1000));
@@ -377,89 +348,67 @@ void Porkchop::updateFreeRange() {
     }
     frNoFixSince = 0;
 
-    // Fix (re)acquired since last poll: the receiver's first fixes converge by several
-    // metres (a phantom "jump"), so arm a settle window and stay passive until it passes.
+    // Fix (re)acquired: speed can be briefly garbage as the solution settles, so hold for a
+    // short settle window before trusting it.
     if (!frHadFix) {
         frFixSettleUntil = now + FR_SETTLE_MS;
-        frBufReset();
-        frHavePrev = false;
+        frMovingSince = 0;
+        frStillSince = 0;
 #ifdef FREERANGE_DEBUG
         SDLog::log("FRRNG", "fix (re)acquired sats=%u hdop=%u -> settle %us",
                    (unsigned)g.satellites, (unsigned)g.hdop, (unsigned)(FR_SETTLE_MS / 1000));
 #endif
     }
     frHadFix = true;
+    if ((int32_t)(now - frFixSettleUntil) < 0) return;  // still settling -> hold
 
-    // Teleport reject: a single-poll jump beyond FR_TELEPORT_M is a GPS glitch, not motion
-    // (continuous driving never jumps 1 km in one second). Distrust it and re-settle.
-    if (frHavePrev) {
-        double step = frHaversineM(frPrevLat, frPrevLon, g.latitude, g.longitude);
-        if (step > FR_TELEPORT_M) {
+    float speed = g.speed;   // km/h, Doppler ground speed
+    bool moving = speed >= FR_MOVE_ON_KMH;
+    bool still  = speed <  FR_MOVE_OFF_KMH;
+    if (moving) {
+        frStillSince = 0;
+        if (!frMovingSince) frMovingSince = now;
+    } else if (still) {
+        frMovingSince = 0;
+        if (!frStillSince) frStillSince = now;
+    }
+    // deadband (FR_MOVE_OFF_KMH .. FR_MOVE_ON_KMH): hold both timers, no change
+
 #ifdef FREERANGE_DEBUG
-            SDLog::log("FRRNG", "teleport %dm rejected -> re-settle", (int)(step + 0.5));
-#endif
-            frFixSettleUntil = now + FR_SETTLE_MS;
-            frBufReset();
-            frPrevLat = g.latitude;
-            frPrevLon = g.longitude;
-            return;
-        }
-    }
-    frPrevLat = g.latitude;
-    frPrevLon = g.longitude;
-    frHavePrev = true;
-
-    // Still settling after a (re)acquire: hold in the safe mode and keep the window empty so
-    // it starts fresh from a converged position once settle passes.
-    if ((int32_t)(now - frFixSettleUntil) < 0) {
-        frBufReset();
-        return;
-    }
-
-    // Record this fix, then look back ~one window for the sliding net displacement.
-    frBufPush(now, g.latitude, g.longitude);
-
-    // Youngest buffered sample that is at least a full window old (ages grow newest->oldest,
-    // so the first match is the youngest qualifier => window length ~FR_WINDOW_MS..+1 poll).
-    int ref = -1;
-    for (int k = 0; k < frBufCount; k++) {
-        int idx = (frBufHead - 1 - k + FR_SAMPLES * 2) % FR_SAMPLES;  // newest -> oldest
-        if (now - frBufT[idx] >= FR_WINDOW_MS) { ref = idx; break; }
-    }
-    if (ref < 0) return;  // not a full window of history yet -> hold
-
-    double dist = frHaversineM(frBufLat[ref], frBufLon[ref], g.latitude, g.longitude);
-#ifdef FREERANGE_DEBUG
-    SDLog::log("FRRNG", "eval sats=%u hdop=%u net=%dm mode=%s free=%u largest=%u",
-               (unsigned)g.satellites, (unsigned)g.hdop, (int)(dist + 0.5),
+    SDLog::log("FRRNG", "eval sats=%u hdop=%u spdc=%d crs=%d mode=%s free=%u largest=%u",
+               (unsigned)g.satellites, (unsigned)g.hdop, (int)(speed * 100.0f + 0.5f),
+               (int)(g.course + 0.5f),
                currentMode == PorkchopMode::WARHOG_MODE ? "WARHOG" : "DNH",
                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
 
-    if (dist >= FR_MOVE_DIST_M) {
-        if (currentMode == PorkchopMode::DNH_MODE) {
+    if (currentMode == PorkchopMode::DNH_MODE) {
+        if (frMovingSince && now - frMovingSince >= FR_MOVE_DEBOUNCE_MS) {
 #ifdef FREERANGE_DEBUG
-            SDLog::log("FRRNG", "net=%dm >= %dm -> WARHOG (free=%u largest=%u)",
-                       (int)(dist + 0.5), (int)FR_MOVE_DIST_M,
+            SDLog::log("FRRNG", "spdc=%d sustained -> WARHOG (free=%u largest=%u)",
+                       (int)(speed * 100.0f + 0.5f),
                        (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
             Display::showToast("FREE RANGE > WARHOG", 2000);
             setMode(PorkchopMode::WARHOG_MODE);
             freeRangeActive = true;
+            frMovingSince = 0;
+            frStillSince = 0;
         }
-    } else if (dist <= FR_STILL_DIST_M) {
-        if (currentMode == PorkchopMode::WARHOG_MODE) {
+    } else {  // WARHOG_MODE
+        if (frStillSince && now - frStillSince >= FR_STILL_DEBOUNCE_MS) {
 #ifdef FREERANGE_DEBUG
-            SDLog::log("FRRNG", "net=%dm <= %dm -> DO NO HAM (free=%u largest=%u)",
-                       (int)(dist + 0.5), (int)FR_STILL_DIST_M,
+            SDLog::log("FRRNG", "spdc=%d sustained still -> DO NO HAM (free=%u largest=%u)",
+                       (int)(speed * 100.0f + 0.5f),
                        (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
             Display::showToast("FREE RANGE > DO NO HAM", 2000);
             setMode(PorkchopMode::DNH_MODE);
             freeRangeActive = true;
+            frMovingSince = 0;
+            frStillSince = 0;
         }
     }
-    // between thresholds: deadband, hold current mode
 }
 
 void Porkchop::update() {
