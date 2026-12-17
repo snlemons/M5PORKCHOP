@@ -627,15 +627,19 @@
         oscillated 0.15..6.67 km/h and rarely sat under 1 km/h long enough
         to demote. so speed/heading can't tell parked from walking.
 
-        position scatters too, but it stays BOUNDED around the true point
-        while you're still, whereas real travel piles up net displacement.
-        so FREE RANGE anchors a point and watches how far you drift from it:
+        position scatters too, but while you're still it stays BOUNDED --
+        both in distance AND in time. near a window it wandered < 34 m; deeper
+        in a room, worse multipath crept it to 55 m in a slow monotonic ramp
+        (with Doppler speed elevated too, so neither distance nor speed alone
+        separates it from a slow walk). but that drift HELD past 50 m for only
+        ~5s before falling back, whereas a real departure holds and keeps
+        climbing. so FREE RANGE anchors a point and watches both how far AND
+        how long you stay away from it:
 
-        thresholds (sized from on-device logs: an hour still indoors on a
-        gated fix wandered at most ~34 m, so the bars sit well above it --
-        the debug build logs net displacement, distc = metres x100, to retune):
-        - >= 50 m from the park spot, stays out ~5s  -> WARHOG
-          (the stay-out window rejects a one-sample position spike)
+        thresholds (sized from on-device logs; the debug build logs net
+        displacement, distc = metres x100, to retune):
+        - >= 50 m from the park spot, HELD ~10s      -> WARHOG
+          (bounded indoor drift falls back by ~5s; the long hold rejects it)
         - in WARHOG: cover >= 50 m and the anchor advances with you;
           stay within 50 m of it for ~20s             -> DO NO HAM
         - no/lost/junk fix >= 15s                     -> DO NO HAM (parked)

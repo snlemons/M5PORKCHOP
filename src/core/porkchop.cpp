@@ -289,15 +289,19 @@ void Porkchop::init() {
 // which rejects a one-sample position spike) => WARHOG; in WARHOG, staying within FR_PROGRESS_M
 // of the anchor for FR_STILL_MS => DO NO HAM.
 //
-// Radii sized from on-device data (distc = metres x100 in the debug log). Over an hour of lying
-// still indoors -- 3873 polls that pass the usable-fix gate -- net displacement from the anchor
-// was: median 8.7 m, 99th pct 25.3 m, max 33.6 m, and NEVER reached 40 m. (The junk-fix gate
-// above removes the cold-start outlier that once ran to 84 m.) So the real gated scatter ceiling
-// is ~34 m; real travel covers hundreds of metres. FR_DEPART_M sits ~1.5x above that ceiling, and
-// the sustain means a lone spike can't trip it. (Slow walking indoors reads like scatter until you
-// clear the radius or get outdoors, where the fix tightens and scatter collapses -- a GPS limit.)
+// Radii/sustain sized from on-device data (distc = metres x100 in the debug log). Scatter depends
+// heavily on the spot: near a window (3873 gated polls) net displacement stayed median 8.7 m, max
+// 33.6 m, never 40 m; but deeper in the room (3799 gated polls, HDOP ranging to 3.0) it crept to
+// median 13.4 m and reached 55 m. Worse, that 55 m excursion was a coherent multipath drift -- a
+// slow MONOTONIC creep 30->55 m over ~24 s with Doppler speed elevated the whole way -- so by
+// position or speed alone it is indistinguishable from a slow walk. What still separates it: the
+// wander is BOUNDED IN TIME. Across that whole hour, net displacement held >= FR_DEPART_M for at
+// most ~5.1 s before falling back; a real departure holds the radius and keeps climbing. So we
+// keep the radius near the scatter ceiling and lean on the sustain: 10 s rejects the measured
+// worst-case drift (~5 s) with ~2x margin, at the cost of a few seconds' latency on a real walk
+// (which stays out and growing). If a worse spot ever holds the radius longer, raise the sustain.
 static const double   FR_DEPART_M          = 50.0;    // got this far from the park spot => moving
-static const uint32_t FR_DEPART_MS         = 5000;    // ...and stayed out this long (reject spikes)
+static const uint32_t FR_DEPART_MS         = 10000;   // ...and HELD it this long (bounded drift falls back ~5s)
 static const double   FR_PROGRESS_M        = 50.0;    // WARHOG: moved this far from anchor => still going
 static const uint32_t FR_STILL_MS          = 20000;   // WARHOG: within FR_PROGRESS_M this long => parked
 static const uint32_t FR_SETTLE_MS         = 5000;    // ignore position briefly after a (re)acquire
