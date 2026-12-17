@@ -302,8 +302,17 @@ void Porkchop::init() {
 // (which stays out and growing). If a worse spot ever holds the radius longer, raise the sustain.
 static const double   FR_DEPART_M          = 50.0;    // got this far from the park spot => moving
 static const uint32_t FR_DEPART_MS         = 10000;   // ...and HELD it this long (bounded drift falls back ~5s)
-static const double   FR_PROGRESS_M        = 50.0;    // WARHOG: moved this far from anchor => still going
-static const uint32_t FR_STILL_MS          = 20000;   // WARHOG: within FR_PROGRESS_M this long => parked
+// WARHOG stickiness: demote to DO NO HAM only once you've stayed within FR_PROGRESS_M of the
+// anchor for FR_STILL_MS -- i.e. made no real progress for a while. These two set an IMPLIED
+// minimum speed (FR_PROGRESS_M / FR_STILL_MS) below which you read as "parked": at 50 m / 20 s
+// that floor was 2.5 m/s = 9 km/h, ABOVE walking pace, so a dog walk kept demoting mid-stride and
+// WARHOG flapped on/off (which also churned heap). 25 m / 45 s drops the floor to 0.56 m/s = 2 km/h
+// -- anyone walking faster than an amble stays in WARHOG -- and tolerates a ~45 s pause (stoplight,
+// dog sniffing) before giving up. A genuine stop still demotes. Outdoor open-sky scatter is a few
+// metres, well under 25 m, so parked-outdoors still reads as parked; going indoors demotes via the
+// usable-fix gate / no-fix path instead.
+static const double   FR_PROGRESS_M        = 25.0;    // WARHOG: moved this far from anchor => still going
+static const uint32_t FR_STILL_MS          = 45000;   // WARHOG: within FR_PROGRESS_M this long => parked
 static const uint32_t FR_SETTLE_MS         = 5000;    // ignore position briefly after a (re)acquire
 static const uint32_t FR_NOFIX_DNH_MS      = 15000;   // sustained no/lost fix => DO NO HAM
 static const uint32_t FR_POLL_MS           = 1000;    // evaluation cadence
