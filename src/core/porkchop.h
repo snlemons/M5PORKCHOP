@@ -108,6 +108,7 @@ private:
     bool     frHadFix = false;       // fix present last poll (detects re-acquisition)
     uint32_t frMovingSince = 0;      // sustained-movement debounce start
     uint32_t frStillSince = 0;       // sustained-stillness debounce start
+    float    frHeadingRef = 0;       // bearing locked when the movement candidate armed
     void enableFreeRange();
     void updateFreeRange();
     

@@ -280,16 +280,23 @@ void Porkchop::init() {
 // ---- FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix) ----
 // Detection is by GPS ground speed (Doppler-derived; AT6558 spec <0.1 m/s), NOT position
 // displacement: a held fix wanders 10-17 m while stationary, but Doppler speed stays ~0, so
-// speed cleanly separates "parked" from even a slow walk (~2.5 km/h) and reacts in seconds.
+// speed separates "parked" from a walk and reacts in seconds — but indoor multipath can push
+// stationary speed to ~2.4 km/h with a healthy-looking fix while the bearing swings ~180 deg, so
+// promotion needs a brisk pace, a good fix, AND a steady heading (a real walk holds all three).
 // Thresholds are starting points — tune from the SD log (speed is logged as spdc = km/h x100).
-static const float    FR_MOVE_ON_KMH       = 2.0f;    // >= this, sustained => WARHOG
+static const float    FR_MOVE_ON_KMH       = 3.0f;    // >= this, sustained => WARHOG
 static const float    FR_MOVE_OFF_KMH      = 1.0f;    // <  this, sustained => DO NO HAM
                                                        // (between = deadband, hold current mode)
-static const uint32_t FR_MOVE_DEBOUNCE_MS  = 4000;    // sustained movement before -> WARHOG
+static const uint32_t FR_MOVE_DEBOUNCE_MS  = 6000;    // sustained movement before -> WARHOG
 static const uint32_t FR_STILL_DEBOUNCE_MS = 15000;   // sustained stillness before -> DO NO HAM
 static const uint32_t FR_SETTLE_MS         = 5000;    // ignore speed briefly after a (re)acquire
 static const uint32_t FR_NOFIX_DNH_MS      = 15000;   // sustained no/lost fix => DO NO HAM
 static const uint32_t FR_POLL_MS           = 1000;    // evaluation cadence
+// Promotion guards (reject indoor multipath: it can read fast with a good-looking fix, but its
+// bearing swings, unlike a walk's steady track):
+static const uint16_t FR_PROMOTE_MIN_SATS  = 5;       // need >= this many sats to trust speed up
+static const uint16_t FR_PROMOTE_MAX_HDOP  = 500;     // HDOP (hundredths) must be <= 5.00
+static const float    FR_HDG_TOL_DEG       = 45.0f;   // bearing must stay within this over the sustain
 
 void Porkchop::enableFreeRange() {
 #ifdef FREERANGE_DEBUG
@@ -363,21 +370,37 @@ void Porkchop::updateFreeRange() {
     if ((int32_t)(now - frFixSettleUntil) < 0) return;  // still settling -> hold
 
     float speed = g.speed;   // km/h, Doppler ground speed
-    bool moving = speed >= FR_MOVE_ON_KMH;
-    bool still  = speed <  FR_MOVE_OFF_KMH;
-    if (moving) {
+    bool goodFix = (g.satellites >= FR_PROMOTE_MIN_SATS) &&
+                   (g.hdop > 0) && (g.hdop <= FR_PROMOTE_MAX_HDOP);
+    bool fast = speed >= FR_MOVE_ON_KMH;
+    bool slow = speed <  FR_MOVE_OFF_KMH;
+    if (fast) {
         frStillSince = 0;
-        if (!frMovingSince) frMovingSince = now;
-    } else if (still) {
+        if (goodFix) {
+            // Movement candidate: keep the sustain running only while the bearing stays near the
+            // one locked when it armed. A walk holds a heading; multipath wander swings it.
+            float d = g.course - frHeadingRef;
+            while (d < -180.0f) d += 360.0f;
+            while (d >  180.0f) d -= 360.0f;
+            if (d < 0.0f) d = -d;
+            if (!frMovingSince || d > FR_HDG_TOL_DEG) {
+                frMovingSince = now;        // (re)start the sustain, lock a fresh reference bearing
+                frHeadingRef = g.course;
+            }
+        } else {
+            frMovingSince = 0;              // fast but weak fix: don't build toward WARHOG
+        }
+    } else if (slow) {
         frMovingSince = 0;
         if (!frStillSince) frStillSince = now;
     }
     // deadband (FR_MOVE_OFF_KMH .. FR_MOVE_ON_KMH): hold both timers, no change
 
 #ifdef FREERANGE_DEBUG
-    SDLog::log("FRRNG", "eval sats=%u hdop=%u spdc=%d crs=%d mode=%s free=%u largest=%u",
+    SDLog::log("FRRNG", "eval sats=%u hdop=%u spdc=%d crs=%d gf=%d mvage=%u mode=%s free=%u largest=%u",
                (unsigned)g.satellites, (unsigned)g.hdop, (int)(speed * 100.0f + 0.5f),
-               (int)(g.course + 0.5f),
+               (int)(g.course + 0.5f), goodFix ? 1 : 0,
+               (unsigned)(frMovingSince ? now - frMovingSince : 0),
                currentMode == PorkchopMode::WARHOG_MODE ? "WARHOG" : "DNH",
                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
@@ -385,8 +408,8 @@ void Porkchop::updateFreeRange() {
     if (currentMode == PorkchopMode::DNH_MODE) {
         if (frMovingSince && now - frMovingSince >= FR_MOVE_DEBOUNCE_MS) {
 #ifdef FREERANGE_DEBUG
-            SDLog::log("FRRNG", "spdc=%d sustained -> WARHOG (free=%u largest=%u)",
-                       (int)(speed * 100.0f + 0.5f),
+            SDLog::log("FRRNG", "spdc=%d crs=%d sustained -> WARHOG (free=%u largest=%u)",
+                       (int)(speed * 100.0f + 0.5f), (int)(g.course + 0.5f),
                        (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
             Display::showToast("FREE RANGE > WARHOG", 2000);
