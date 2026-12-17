@@ -100,15 +100,14 @@ private:
     bool bootModeFreeRange = false;  // boot into FREE RANGE supervisor
 
     // FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix),
-    // by sliding-window GPS net displacement (ring buffer is file-static in the .cpp)
+    // by GPS Doppler ground speed (see porkchop.cpp)
     bool freeRangeActive = false;
     uint32_t frLastCheck = 0;
     uint32_t frNoFixSince = 0;
-    uint32_t frFixSettleUntil = 0;   // ignore movement until this time after a (re)acquire
+    uint32_t frFixSettleUntil = 0;   // ignore speed until this time after a (re)acquire
     bool     frHadFix = false;       // fix present last poll (detects re-acquisition)
-    bool     frHavePrev = false;     // previous accepted sample valid (teleport check)
-    double   frPrevLat = 0;
-    double   frPrevLon = 0;
+    uint32_t frMovingSince = 0;      // sustained-movement debounce start
+    uint32_t frStillSince = 0;       // sustained-stillness debounce start
     void enableFreeRange();
     void updateFreeRange();
     
