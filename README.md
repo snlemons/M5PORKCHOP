@@ -619,20 +619,27 @@
         - MOVING          -> WARHOG     (wardrive scan. legs moving.)
         - STILL / no fix   -> DO NO HAM  (zero TX. passive capture.)
 
-    MOVEMENT DETECTION (GPS ground speed):
-        the AT6558 reports Doppler ground speed, spec'd under 0.1 m/s
-        in open sky. indoors it's noisier -- multipath can fake up to
-        ~2.4 km/h with a healthy-looking fix -- so speed alone isn't
-        enough. a promotion also needs a good fix and a steady bearing:
-        a real walk holds its heading, multipath wander swings it.
+    MOVEMENT DETECTION (GPS net displacement):
+        NOT Doppler ground speed. on-device logs proved speed is useless
+        indoors: sitting still with a healthy fix (9 sats, HDOP 1.5) the
+        Doppler solution ghosts a coherent fake "walk" -- it ramped past
+        3 km/h with a steady bearing (beating a speed+heading gate), then
+        oscillated 0.15..6.67 km/h and rarely sat under 1 km/h long enough
+        to demote. so speed/heading can't tell parked from walking.
 
-        thresholds (tunable):
-        - speed >= 3 km/h, held ~6s, good fix (>=5 sats, HDOP <= 5.0),
-          steady bearing (<45 deg swing)  -> WARHOG
-        - speed <  1 km/h, held ~15s        -> DO NO HAM
-        - 1-3 km/h                          -> hold current mode (deadband)
-        - no/lost fix >= 15s                -> DO NO HAM (indoors / parked)
-        a short settle after a GPS (re)acquire ignores startup garbage.
+        position scatters too, but it stays BOUNDED around the true point
+        while you're still, whereas real travel piles up net displacement.
+        so FREE RANGE anchors a point and watches how far you drift from it:
+
+        thresholds (provisional -- the debug build logs net displacement
+        each poll, distc = metres x100, to size them from real scatter):
+        - >= 30 m from the park spot, stays out ~4s  -> WARHOG
+          (the stay-out window rejects a one-sample position spike)
+        - in WARHOG: cover >= 25 m and the anchor advances with you;
+          stay within 25 m of it for ~20s             -> DO NO HAM
+        - no/lost fix >= 15s                          -> DO NO HAM (parked)
+        a short settle after a GPS (re)acquire ignores startup garbage and
+        re-seats the anchor fresh.
         keeps GPS awake while active so motion is sensed even in
         DO NO HAM (WARHOG's power-save sleep is overridden here).
 
