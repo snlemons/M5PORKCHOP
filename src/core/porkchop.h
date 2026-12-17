@@ -104,6 +104,11 @@ private:
     bool freeRangeActive = false;
     uint32_t frLastCheck = 0;
     uint32_t frNoFixSince = 0;
+    uint32_t frFixSettleUntil = 0;   // ignore movement until this time after a (re)acquire
+    bool     frHadFix = false;       // fix present last poll (detects re-acquisition)
+    bool     frHavePrev = false;     // previous accepted sample valid (teleport check)
+    double   frPrevLat = 0;
+    double   frPrevLon = 0;
     void enableFreeRange();
     void updateFreeRange();
     
