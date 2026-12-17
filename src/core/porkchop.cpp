@@ -21,6 +21,8 @@
 #include "heap_policy.h"
 #include "../modes/do_no_ham.h"
 #include "../modes/warhog.h"
+#include "../gps/gps.h"
+#include <math.h>
 #include "../modes/piggy_blues.h"
 #include "../modes/spectrum.h"
 #include "../modes/pigsync_mode.h"
@@ -84,6 +86,7 @@ static PorkchopMode bootModeToPorkchop(BootMode mode) {
         case BootMode::OINK: return PorkchopMode::OINK_MODE;
         case BootMode::DNOHAM: return PorkchopMode::DNH_MODE;
         case BootMode::WARHOG: return PorkchopMode::WARHOG_MODE;
+        case BootMode::FREE_RANGE: return PorkchopMode::IDLE;  // handled via FREE RANGE supervisor
         case BootMode::IDLE:
         default:
             return PorkchopMode::IDLE;
@@ -95,6 +98,7 @@ static const char* bootModeLabel(BootMode mode) {
         case BootMode::OINK: return "OINK";
         case BootMode::DNOHAM: return "DN0HAM";
         case BootMode::WARHOG: return "WARHOG";
+        case BootMode::FREE_RANGE: return "FREERNG";
         case BootMode::IDLE:
         default:
             return "IDLE";
@@ -231,6 +235,7 @@ void Porkchop::init() {
             case 20: setMode(PorkchopMode::SD_FORMAT); break;
             case 21: setMode(PorkchopMode::CHARGING); break;
             case 22: setMode(PorkchopMode::JANUS_HOG_MODE); break;
+            case 23: enableFreeRange(); break;
         }
     });
 
@@ -242,13 +247,15 @@ void Porkchop::init() {
 
     BootMode bootMode = Config::personality().bootMode;
     bootModeTarget = bootModeToPorkchop(bootMode);
-    if (bootModeTarget != PorkchopMode::IDLE && !bootGuardActive) {
+    bootModeFreeRange = (bootMode == BootMode::FREE_RANGE);
+    bool wantsBoot = (bootMode != BootMode::IDLE);
+    if (wantsBoot && !bootGuardActive) {
         bootModePending = true;
         bootModeStartMs = millis();
         char buf[32];
         snprintf(buf, sizeof(buf), "BOOT -> %s IN 5S", bootModeLabel(bootMode));
         Display::showToast(buf, 5000);
-    } else if (bootModeTarget != PorkchopMode::IDLE && bootGuardActive) {
+    } else if (wantsBoot && bootGuardActive) {
         Display::showToast("BOOT GUARD - IDLE", 4000);
     }
     
@@ -271,6 +278,118 @@ void Porkchop::init() {
     SDLog::log("PORK", "Initialized - LV%d %s", XP::getLevel(), XP::getTitle());
 }
 
+// ---- FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix) ----
+// Detection is by NET GPS displacement over a SLIDING trailing window, not speed:
+// stationary jitter is ~centered on the true position so net travel stays small, while
+// walking (even slow) accumulates steady net distance. The window slides every poll
+// (ring buffer of recent fixes) so movement is caught regardless of timing alignment.
+// Thresholds are starting points — tune after real walk/stationary tests to the Cap
+// LoRa patch antenna's jitter floor.
+static const uint32_t FR_WINDOW_MS    = 10000;   // trailing window length
+static const double   FR_MOVE_DIST_M  = 8.0;     // net move over window => WARHOG (~0.8 m/s / 2.9 km/h)
+static const double   FR_STILL_DIST_M = 4.0;     // net move over window => DO NO HAM
+                                                  // (between the two = deadband, hold current mode)
+static const uint32_t FR_NOFIX_DNH_MS = 15000;   // sustained no/lost fix => DO NO HAM
+static const uint32_t FR_POLL_MS      = 1000;    // GPS sampling / evaluation cadence
+
+// Ring buffer of recent fixes (file-static: a single FREE RANGE instance exists).
+static const int FR_SAMPLES = 20;                // ~20 s of history at 1 Hz (> window)
+static uint32_t frBufT[FR_SAMPLES];
+static double   frBufLat[FR_SAMPLES];
+static double   frBufLon[FR_SAMPLES];
+static int      frBufHead = 0;                   // next write slot
+static int      frBufCount = 0;                  // valid samples (<= FR_SAMPLES)
+
+static void frBufReset() { frBufHead = 0; frBufCount = 0; }
+static void frBufPush(uint32_t t, double lat, double lon) {
+    frBufT[frBufHead] = t; frBufLat[frBufHead] = lat; frBufLon[frBufHead] = lon;
+    frBufHead = (frBufHead + 1) % FR_SAMPLES;
+    if (frBufCount < FR_SAMPLES) frBufCount++;
+}
+
+static double frHaversineM(double lat1, double lon1, double lat2, double lon2) {
+    const double R = 6371000.0;
+    double dLat = (lat2 - lat1) * M_PI / 180.0;
+    double dLon = (lon2 - lon1) * M_PI / 180.0;
+    double a = sin(dLat / 2) * sin(dLat / 2) +
+               cos(lat1 * M_PI / 180.0) * cos(lat2 * M_PI / 180.0) * sin(dLon / 2) * sin(dLon / 2);
+    return R * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+}
+
+void Porkchop::enableFreeRange() {
+    if (!GPS::isActive()) GPS::ensureContinuousMode();  // FREE RANGE needs GPS alive to sense movement
+    frLastCheck = millis();
+    frNoFixSince = 0;
+    frBufReset();
+    Display::showToast("FREE RANGE: AUTO", 2500);
+    setMode(PorkchopMode::DNH_MODE);   // start passive (safe default); window flips to WARHOG on travel
+    freeRangeActive = true;            // set AFTER setMode (which clears it for non-WARHOG/DNH targets)
+}
+
+void Porkchop::updateFreeRange() {
+    if (!freeRangeActive) return;
+
+    // Only manage while actually in a governed sub-mode (manual switch elsewhere exits).
+    if (currentMode != PorkchopMode::WARHOG_MODE && currentMode != PorkchopMode::DNH_MODE) {
+        freeRangeActive = false;
+        return;
+    }
+
+    uint32_t now = millis();
+    if (now - frLastCheck < FR_POLL_MS) return;
+    frLastCheck = now;
+
+    // WARHOG's stop() sleeps the GPS when gps.powerSave is on (default), but FREE RANGE
+    // must keep sensing movement while in DNH — re-wake it if a prior WARHOG exit slept it.
+    if (!GPS::isActive()) GPS::ensureContinuousMode();
+
+    GPSData g = GPS::getData();
+    bool haveFix = g.fix && !g.coasting;
+
+    if (!haveFix) {
+        // No/lost/coasting fix: can't measure displacement. Sustained loss => DO NO HAM
+        // (indoors/parked), but don't drop on a brief dropout (e.g. urban canyon).
+        if (!frNoFixSince) frNoFixSince = now;
+        frBufReset();
+        if (currentMode == PorkchopMode::WARHOG_MODE && now - frNoFixSince >= FR_NOFIX_DNH_MS) {
+            Display::showToast("FREE RANGE > DO NO HAM", 2000);
+            setMode(PorkchopMode::DNH_MODE);
+            freeRangeActive = true;
+        }
+        return;
+    }
+    frNoFixSince = 0;
+
+    // Record this fix, then look back ~one window for the sliding net displacement.
+    frBufPush(now, g.latitude, g.longitude);
+
+    // Youngest buffered sample that is at least a full window old (ages grow newest->oldest,
+    // so the first match is the youngest qualifier => window length ~FR_WINDOW_MS..+1 poll).
+    int ref = -1;
+    for (int k = 0; k < frBufCount; k++) {
+        int idx = (frBufHead - 1 - k + FR_SAMPLES * 2) % FR_SAMPLES;  // newest -> oldest
+        if (now - frBufT[idx] >= FR_WINDOW_MS) { ref = idx; break; }
+    }
+    if (ref < 0) return;  // not a full window of history yet -> hold
+
+    double dist = frHaversineM(frBufLat[ref], frBufLon[ref], g.latitude, g.longitude);
+
+    if (dist >= FR_MOVE_DIST_M) {
+        if (currentMode == PorkchopMode::DNH_MODE) {
+            Display::showToast("FREE RANGE > WARHOG", 2000);
+            setMode(PorkchopMode::WARHOG_MODE);
+            freeRangeActive = true;
+        }
+    } else if (dist <= FR_STILL_DIST_M) {
+        if (currentMode == PorkchopMode::WARHOG_MODE) {
+            Display::showToast("FREE RANGE > DO NO HAM", 2000);
+            setMode(PorkchopMode::DNH_MODE);
+            freeRangeActive = true;
+        }
+    }
+    // between thresholds: deadband, hold current mode
+}
+
 void Porkchop::update() {
     // Update background network reconnaissance (channel hopping, cleanup)
     NetworkRecon::update();
@@ -288,9 +407,11 @@ void Porkchop::update() {
             bootModePending = false;
         } else if (millis() - bootModeStartMs >= 5000) {
             bootModePending = false;
-            setMode(bootModeTarget);
+            if (bootModeFreeRange) enableFreeRange();
+            else setMode(bootModeTarget);
         }
     }
+    updateFreeRange();
     updateMode();
 
     maybeAutoConditionHeap(currentMode);
@@ -314,7 +435,12 @@ void Porkchop::update() {
 
 void Porkchop::setMode(PorkchopMode mode) {
     if (mode == currentMode) return;
-    
+
+    // FREE RANGE supervisor only governs WARHOG <-> DNH; switching anywhere else exits it.
+    if (mode != PorkchopMode::WARHOG_MODE && mode != PorkchopMode::DNH_MODE) {
+        freeRangeActive = false;
+    }
+
     // Store the mode we're leaving for cleanup
     PorkchopMode oldMode = currentMode;
 
@@ -812,6 +938,10 @@ void Porkchop::handleInput() {
                 case 'd': // DO NO HAM mode
                 case 'D':
                     setMode(PorkchopMode::DNH_MODE);
+                    break;
+                case 'a': // FREE RANGE auto mode (A = Auto)
+                case 'A':
+                    enableFreeRange();
                     break;
                 case 'f': // File transfer (PORKCHOP COMMANDER)
                 case 'F':

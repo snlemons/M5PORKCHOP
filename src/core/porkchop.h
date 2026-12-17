@@ -97,6 +97,15 @@ private:
     bool bootModePending = false;
     PorkchopMode bootModeTarget = PorkchopMode::IDLE;
     uint32_t bootModeStartMs = 0;
+    bool bootModeFreeRange = false;  // boot into FREE RANGE supervisor
+
+    // FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix),
+    // by sliding-window GPS net displacement (ring buffer is file-static in the .cpp)
+    bool freeRangeActive = false;
+    uint32_t frLastCheck = 0;
+    uint32_t frNoFixSince = 0;
+    void enableFreeRange();
+    void updateFreeRange();
     
     // Event queue with max capacity to prevent memory exhaustion
     static constexpr size_t MAX_EVENT_QUEUE_SIZE = 32;  // Prevent runaway allocations
