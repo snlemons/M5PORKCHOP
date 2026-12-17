@@ -45,6 +45,7 @@
 | [O] OINK MODE     - yoink handshakes. dual-band fangs.       |
 | [D] DO NO HAM     - zero TX. passive recon. zen pig.         |
 | [W] WARHOG        - dual-band wardriving. legs required.     |
+| [A] FREE RANGE    - auto graze. GPS drives the pig.          |
 | [H] SPECTRUM      - 2.4 + 5GHz RF. sinc lobes. physics.      | 
 | [B] PIGGY BLUES   - BLE spam. YOU DIED. in that order.       |
 | [F] FILE XFER     - web UI. civilization achieved.           |
@@ -608,6 +609,40 @@
     the horse had zero ears and somehow still heard the barn.
     we don't question the horse. we question the heap.
 
+----[ 2.10 - FREE RANGE (auto graze) [A]
+
+    the pig off the leash. no hands. GPS holds the reins.
+    roll and it hunts. park and it grazes. you just vibe.
+
+    WHAT IT DOES:
+        one supervisor over two recon modes, switched by motion:
+        - MOVING          -> WARHOG     (wardrive scan. legs moving.)
+        - STILL / no fix   -> DO NO HAM  (zero TX. passive capture.)
+
+    MOVEMENT DETECTION (displacement, not speed):
+        net GPS displacement over a sliding ~10s window, not raw
+        speed. a ring buffer of recent fixes; each second it compares
+        now against ~10s ago. stationary jitter is centered on your
+        spot and cancels out, while even a slow walk racks up steady
+        net distance. speed can't separate those at walking pace.
+        displacement can.
+
+        thresholds (tunable):
+        - net >= 8m over the window -> WARHOG  (~0.8 m/s / 2.9 km/h)
+        - net <= 4m                 -> DO NO HAM
+        - 4-8m                      -> hold current mode (deadband)
+        - no/lost fix >= 15s        -> DO NO HAM (indoors / parked)
+        keeps GPS awake while active so motion is sensed even in
+        DO NO HAM (WARHOG's power-save sleep is overridden here).
+
+    ACTIVATION (three ways):
+        - [A] from IDLE ("Auto". F was already taken.)
+        - RECON > FREERNG
+        - SETTINGS > Boot Mode > FREERNG (boots straight into it)
+
+    starts in DO NO HAM and promotes itself once you move.
+    the pig decides. the pig was always going to decide.
+
 ------------------------------------------------------------------------
 
 --[ 3 - THE PIGLET (mood, avatar, weather)
@@ -1077,6 +1112,7 @@
         BLUES        - PIGGY BLUES BLE chaos
 
     RECON:
+        FREERNG      - FREE RANGE auto-switch (WARHOG/DO NO HAM)
         DNOHAM       - DO NO HAM passive mode
         WARHOG       - wardriving
         SPCTRM       - spectrum analyzer
@@ -1141,6 +1177,7 @@
     [O] OINK MODE         active hunt
     [D] DO NO HAM         passive recon
     [W] WARHOG            wardriving
+    [A] FREE RANGE        auto graze (GPS)
     [H] SPECTRUM          RF analysis
     [B] PIGGY BLUES       BLE chaos
     [F] FILE TRANSFER     web file manager
