@@ -631,12 +631,13 @@
         while you're still, whereas real travel piles up net displacement.
         so FREE RANGE anchors a point and watches how far you drift from it:
 
-        thresholds (provisional -- the debug build logs net displacement
-        each poll, distc = metres x100, to size them from real scatter):
-        - >= 30 m from the park spot, stays out ~4s  -> WARHOG
+        thresholds (sized from on-device logs: still indoors on a weak fix
+        the position wandered a ~40 m cloud, so the bars sit well above it --
+        the debug build logs net displacement, distc = metres x100, to retune):
+        - >= 75 m from the park spot, stays out ~5s  -> WARHOG
           (the stay-out window rejects a one-sample position spike)
-        - in WARHOG: cover >= 25 m and the anchor advances with you;
-          stay within 25 m of it for ~20s             -> DO NO HAM
+        - in WARHOG: cover >= 50 m and the anchor advances with you;
+          stay within 50 m of it for ~20s             -> DO NO HAM
         - no/lost fix >= 15s                          -> DO NO HAM (parked)
         a short settle after a GPS (re)acquire ignores startup garbage and
         re-seats the anchor fresh.
