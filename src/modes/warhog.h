@@ -73,7 +73,15 @@ private:
     
     static void performScan();
     static void scanTask(void* pvParameters);
-    static void processScanResults();
+    // Incremental scan-result drain: a completed scan is consumed a few
+    // networks per update() tick so the main loop returns and the display
+    // repaints between batches. beginScanDrain() opens the files and sets up
+    // the cursor; stepScanDrain() processes one batch (calling finishScanDrain()
+    // on the last); abortScanDrain() tears it down if WARHOG stops mid-drain.
+    static void beginScanDrain();
+    static void stepScanDrain();
+    static void finishScanDrain();
+    static void abortScanDrain();
     
     // File helpers. The per-network writers take an already-open FILE_APPEND
     // handle: processScanResults() opens each file once per scan and writes
