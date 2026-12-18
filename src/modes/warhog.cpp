@@ -80,9 +80,10 @@ static int      s_drainIndex     = 0;
 static int      s_drainCount     = 0;
 static GPSData  s_drainGps        = {};
 static bool     s_drainHasGPS     = false;
-static File     s_drainCsv;
-static File     s_drainWigle;
-static bool     s_drainFilesReady = false;
+static File     s_drainCsv;        // held open for the whole WARHOG session
+static File     s_drainWigle;      // held open for the whole WARHOG session
+static bool     s_filesOpen       = false;  // handles open across scans this session
+static bool     s_drainFilesReady = false;  // this scan may write (open + GPS fix)
 static uint32_t s_drainNew        = 0;
 static uint32_t s_drainGeo        = 0;
 
@@ -234,6 +235,7 @@ void WarhogMode::start() {
     savedCount = 0;
     currentFilename[0] = '\0';
     currentWigleFilename[0] = '\0';
+    s_filesOpen = false;   // wardrive handles opened lazily on the first geotagged scan
 
     resetSeenTracking();
     seedCapturedFromOink();
@@ -391,7 +393,7 @@ void WarhogMode::scanTask(void* pvParameters) {
 
 void WarhogMode::update() {
     if (!running) return;
-    
+
     uint32_t now = millis();
     static uint32_t lastPhraseTime = 0;
     static bool lastGPSState = false;
@@ -739,21 +741,25 @@ void WarhogMode::beginScanDrain() {
     s_drainIndex = 0;
     s_drainNew = 0;
     s_drainGeo = 0;
-    s_drainFilesReady = false;
 
-    // Open both wardrive files once; held open across the drain, closed in
-    // finishScanDrain(). All row writes are gated on s_drainFilesReady.
-    if (Config::isSDAvailable() && s_drainHasGPS) {
+    // Open the wardrive files ONCE PER SESSION and keep them open across scans.
+    // Re-opening every scan cost ~300 ms in a single tick (FAT/dir walk) and was
+    // the real WARHOG freeze. We only (re)open when not already open — the first
+    // geotagged scan, or after a WiGLE rotation. finishScanDrain() flushes each
+    // scan (durability unchanged from the old per-scan close); stop() closes.
+    if (!s_filesOpen && Config::isSDAvailable() && s_drainHasGPS) {
         if (ensureCSVFileReady() && ensureWigleFileReady()) {
             s_drainCsv = openFileWithRetry(currentFilename, FILE_APPEND);
             s_drainWigle = openFileWithRetry(currentWigleFilename, FILE_APPEND);
-            s_drainFilesReady = (bool)s_drainCsv && (bool)s_drainWigle;
-            if (!s_drainFilesReady) {
+            s_filesOpen = (bool)s_drainCsv && (bool)s_drainWigle;
+            if (!s_filesOpen) {
                 if (s_drainCsv) s_drainCsv.close();
                 if (s_drainWigle) s_drainWigle.close();
             }
         }
     }
+    // Writable this scan only if the handles are open and we have a position fix.
+    s_drainFilesReady = s_filesOpen && s_drainHasGPS;
 
     s_draining = true;
 }
@@ -945,12 +951,26 @@ void WarhogMode::finishScanDrain() {
         }
     }
 
-    // Close the per-scan handles — one flush each at the end of the scan.
-    if (s_drainFilesReady) {
-        s_drainCsv.close();
-        s_drainWigle.close();
-        s_drainFilesReady = false;
+    // Flush (not close) at the end of each scan: data is synced to the card
+    // every scan, so durability matches the old per-scan close — but we skip the
+    // per-scan re-open that caused the freeze. The handles stay open for the
+    // next scan and are closed in stop()/abortScanDrain().
+    if (s_filesOpen) {
+        s_drainCsv.flush();
+        s_drainWigle.flush();
+
+        // Rotate the WiGLE file once it passes the upload-size limit. size() on
+        // an open handle is an in-RAM read (no stat-open): close the handles and
+        // clear the WiGLE name so the next scan opens a fresh WiGLE file. The raw
+        // CSV name is kept, so that file simply continues.
+        if (s_drainWigle.size() >= WIGLE_FILE_MAX_SIZE) {
+            s_drainCsv.close();
+            s_drainWigle.close();
+            s_filesOpen = false;
+            currentWigleFilename[0] = '\0';
+        }
     }
+    s_drainFilesReady = false;
 
     // Trigger mood update if we found new networks
     if (s_drainNew > 0) {
@@ -964,15 +984,20 @@ void WarhogMode::finishScanDrain() {
 }
 
 void WarhogMode::abortScanDrain() {
-    if (!s_draining) return;
-    if (s_drainFilesReady) {
+    // Drop any unread results from an in-progress drain.
+    if (s_draining) {
+        WiFi.scanDelete();
+        s_draining = false;
+    }
+    // Close the session wardrive handles (held open across scans). close()
+    // flushes, so everything written up to now is durable.
+    if (s_filesOpen) {
         s_drainCsv.close();
         s_drainWigle.close();
-        s_drainFilesReady = false;
+        s_filesOpen = false;
     }
-    WiFi.scanDelete();
+    s_drainFilesReady = false;
     scanResult = -2;
-    s_draining = false;
 }
 
 bool WarhogMode::hasGPSFix() {
