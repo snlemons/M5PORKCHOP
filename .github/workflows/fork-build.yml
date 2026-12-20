@@ -1,0 +1,37 @@
+name: Fork build
+
+# Builds one branch on request. Started by hand or after a scanned push.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to build
+        required: true
+
+run-name: Fork build ${{ inputs.branch }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build firmware
+        run: |
+          git log --oneline -1
+          pip install platformio
+          pio run -e m5cardputer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: .pio/build/m5cardputer/firmware.bin
+          retention-days: 30
