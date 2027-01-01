@@ -147,12 +147,12 @@
 
     Want to add tests? Good. Here's the ritual:
 
-        1. Create test_<module>.cpp in test/ folder
+        1. Create test/test_<module>/test_<module>.cpp (own subfolder)
 
         2. Include the essentials:
 
             #include <unity.h>
-            #include "mocks/testable_functions.h"
+            #include "../mocks/testable_functions.h"
 
         3. Add setup/teardown (even if empty):
 
@@ -200,7 +200,6 @@
     testable_functions.h
         Pure functions extracted from core modules
         calculateLevel(), haversineMeters(), isRandomizedMAC()
-        All the anomalyScore*() functions
         Beacon parsing utilities
 
     The mocks don't simulate real behavior. They just provide enough

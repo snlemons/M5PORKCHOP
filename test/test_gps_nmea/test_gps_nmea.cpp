@@ -134,7 +134,7 @@ void test_checksum_missing_asterisk(void) {
 }
 
 void test_checksum_too_short(void) {
-    const char* s = "$G*00";
+    const char* s = "$G*47";
     TEST_ASSERT_FALSE(validateNmeaChecksum(s, strlen(s)));
 }
 
