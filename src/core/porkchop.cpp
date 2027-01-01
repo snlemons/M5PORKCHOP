@@ -21,6 +21,7 @@
 #include "heap_policy.h"
 #include "../modes/do_no_ham.h"
 #include "../modes/warhog.h"
+#include "../gps/gps.h"
 #include "../modes/piggy_blues.h"
 #include "../modes/spectrum.h"
 #include "../modes/pigsync_mode.h"
@@ -42,6 +43,7 @@
 #include <esp_attr.h>
 #include <esp_system.h>
 #include <WiFi.h>
+#include <math.h>
 
 static const char* modeToString(PorkchopMode mode) {
     switch (mode) {
@@ -84,6 +86,7 @@ static PorkchopMode bootModeToPorkchop(BootMode mode) {
         case BootMode::OINK: return PorkchopMode::OINK_MODE;
         case BootMode::DNOHAM: return PorkchopMode::DNH_MODE;
         case BootMode::WARHOG: return PorkchopMode::WARHOG_MODE;
+        case BootMode::FREE_RANGE: return PorkchopMode::IDLE;  // handled via FREE RANGE supervisor
         case BootMode::IDLE:
         default:
             return PorkchopMode::IDLE;
@@ -95,6 +98,7 @@ static const char* bootModeLabel(BootMode mode) {
         case BootMode::OINK: return "OINK";
         case BootMode::DNOHAM: return "DN0HAM";
         case BootMode::WARHOG: return "WARHOG";
+        case BootMode::FREE_RANGE: return "FREERNG";
         case BootMode::IDLE:
         default:
             return "IDLE";
@@ -231,6 +235,7 @@ void Porkchop::init() {
             case 20: setMode(PorkchopMode::SD_FORMAT); break;
             case 21: setMode(PorkchopMode::CHARGING); break;
             case 22: setMode(PorkchopMode::JANUS_HOG_MODE); break;
+            case 23: enableFreeRange(); break;
         }
     });
 
@@ -242,13 +247,15 @@ void Porkchop::init() {
 
     BootMode bootMode = Config::personality().bootMode;
     bootModeTarget = bootModeToPorkchop(bootMode);
-    if (bootModeTarget != PorkchopMode::IDLE && !bootGuardActive) {
+    bootModeFreeRange = (bootMode == BootMode::FREE_RANGE);
+    bool wantsBoot = (bootMode != BootMode::IDLE);
+    if (wantsBoot && !bootGuardActive) {
         bootModePending = true;
         bootModeStartMs = millis();
         char buf[32];
         snprintf(buf, sizeof(buf), "BOOT -> %s IN 5S", bootModeLabel(bootMode));
         Display::showToast(buf, 5000);
-    } else if (bootModeTarget != PorkchopMode::IDLE && bootGuardActive) {
+    } else if (wantsBoot && bootGuardActive) {
         Display::showToast("BOOT GUARD - IDLE", 4000);
     }
     
@@ -271,6 +278,205 @@ void Porkchop::init() {
     SDLog::log("PORK", "Initialized - LV%d %s", XP::getLevel(), XP::getTitle());
 }
 
+// ---- FREE RANGE: auto-switch WARHOG (moving) <-> DO NO HAM (still/no fix) ----
+// Detection is by GPS NET DISPLACEMENT from an anchor point, NOT Doppler ground speed. The SD
+// log proved speed is useless indoors: sitting still with a healthy fix (9 sats, HDOP 1.5), the
+// Doppler solution ghosted a coherent fake "walk" — speed ramped past 3 km/h with a steady
+// bearing (beating a speed+heading gate into WARHOG), then oscillated 0.15..6.67 km/h and rarely
+// sat under 1 km/h long enough to ever demote. Position also scatters, but it stays BOUNDED
+// around the true point while still, whereas real travel accumulates net displacement that keeps
+// growing. So: in DNH, getting FR_DEPART_M from the park spot (and staying out FR_DEPART_MS,
+// which rejects a one-sample position spike) => WARHOG; in WARHOG, staying within FR_PROGRESS_M
+// of the anchor for FR_STILL_MS => DO NO HAM.
+//
+// Radii/sustain sized from on-device data (distc = metres x100 in the debug log). Scatter depends
+// heavily on the spot: near a window (3873 gated polls) net displacement stayed median 8.7 m, max
+// 33.6 m, never 40 m; but deeper in the room (3799 gated polls, HDOP ranging to 3.0) it crept to
+// median 13.4 m and reached 55 m. Worse, that 55 m excursion was a coherent multipath drift -- a
+// slow MONOTONIC creep 30->55 m over ~24 s with Doppler speed elevated the whole way -- so by
+// position or speed alone it is indistinguishable from a slow walk. What still separates it: the
+// wander is BOUNDED IN TIME. Across that whole hour, net displacement held >= FR_DEPART_M for at
+// most ~5.1 s before falling back; a real departure holds the radius and keeps climbing. So we
+// keep the radius near the scatter ceiling and lean on the sustain: 10 s rejects the measured
+// worst-case drift (~5 s) with ~2x margin, at the cost of a few seconds' latency on a real walk
+// (which stays out and growing). If a worse spot ever holds the radius longer, raise the sustain.
+static const double   FR_DEPART_M          = 50.0;    // got this far from the park spot => moving
+static const uint32_t FR_DEPART_MS         = 10000;   // ...and HELD it this long (bounded drift falls back ~5s)
+// WARHOG stickiness: demote to DO NO HAM only once you've stayed within FR_PROGRESS_M of the
+// anchor for FR_STILL_MS -- i.e. made no real progress for a while. These two set an IMPLIED
+// minimum speed (FR_PROGRESS_M / FR_STILL_MS) below which you read as "parked": at 50 m / 20 s
+// that floor was 2.5 m/s = 9 km/h, ABOVE walking pace, so a dog walk kept demoting mid-stride and
+// WARHOG flapped on/off (which also churned heap). 25 m / 45 s drops the floor to 0.56 m/s = 2 km/h
+// -- anyone walking faster than an amble stays in WARHOG -- and tolerates a ~45 s pause (stoplight,
+// dog sniffing) before giving up. A genuine stop still demotes. Outdoor open-sky scatter is a few
+// metres, well under 25 m, so parked-outdoors still reads as parked; going indoors demotes via the
+// usable-fix gate / no-fix path instead.
+static const double   FR_PROGRESS_M        = 25.0;    // WARHOG: moved this far from anchor => still going
+static const uint32_t FR_STILL_MS          = 45000;   // WARHOG: within FR_PROGRESS_M this long => parked
+static const uint32_t FR_SETTLE_MS         = 5000;    // ignore position briefly after a (re)acquire
+static const uint32_t FR_NOFIX_DNH_MS      = 15000;   // sustained no/lost fix => DO NO HAM
+static const uint32_t FR_POLL_MS           = 1000;    // evaluation cadence
+// Usable-fix gate: a cold-start junk fix (4 sats, HDOP 4.8) made the position run away ~84 m in
+// a straight line and false-promoted before the fix dropped entirely. A real fix here is 5-6
+// sats / HDOP <= 2.3; junk ones were HDOP 4.8 and 7.4. Below this gate the fix is treated as "no
+// usable fix": the anchor is not seated and nothing promotes (a sustained junk fix still demotes
+// to DO NO HAM via the no-fix path).
+static const uint8_t  FR_MIN_SATS          = 5;       // need >= this many satellites to trust position
+static const uint16_t FR_MAX_HDOP          = 300;     // HDOP (hundredths) must be <= 3.00
+
+// Great-circle metres between two lat/lon points (haversine).
+static double frHaversineM(double lat1, double lon1, double lat2, double lon2) {
+    const double R = 6371000.0;                 // Earth radius, metres
+    double dLat = (lat2 - lat1) * M_PI / 180.0;
+    double dLon = (lon2 - lon1) * M_PI / 180.0;
+    double a = sin(dLat / 2.0) * sin(dLat / 2.0) +
+               cos(lat1 * M_PI / 180.0) * cos(lat2 * M_PI / 180.0) *
+               sin(dLon / 2.0) * sin(dLon / 2.0);
+    return R * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+}
+
+void Porkchop::enableFreeRange() {
+#ifdef FREERANGE_DEBUG
+    // Debug build self-enables SD logging: the SD LOG settings toggle is unreachable in the
+    // stock menu (no category opens GROUP_LOG), so there is no other way to turn it on.
+    if (!SDLog::isEnabled()) SDLog::setEnabled(true);
+#endif
+    if (!GPS::isActive()) GPS::ensureContinuousMode();  // FREE RANGE needs GPS alive to sense movement
+    frLastCheck = millis();
+    frNoFixSince = 0;
+    frFixSettleUntil = 0;
+    frHadFix = false;       // first fix after enable is treated as a (re)acquire -> settles first
+    frMovingSince = 0;
+    frStillSince = 0;
+    frAnchorValid = false;  // anchor is set on the first good post-settle fix
+    Display::showToast("FREE RANGE: AUTO", 2500);
+    setMode(PorkchopMode::DNH_MODE);   // start passive (safe default); displacement promotes to WARHOG
+    freeRangeActive = true;            // set AFTER setMode (which clears it for non-WARHOG/DNH targets)
+}
+
+void Porkchop::updateFreeRange() {
+    if (!freeRangeActive) return;
+
+    // Only manage while actually in a governed sub-mode (manual switch elsewhere exits).
+    if (currentMode != PorkchopMode::WARHOG_MODE && currentMode != PorkchopMode::DNH_MODE) {
+        freeRangeActive = false;
+        return;
+    }
+
+    uint32_t now = millis();
+    if (now - frLastCheck < FR_POLL_MS) return;
+    frLastCheck = now;
+
+    // WARHOG's stop() sleeps the GPS when gps.powerSave is on (default), but FREE RANGE
+    // must keep sensing movement while in DNH — re-wake it if a prior WARHOG exit slept it.
+    if (!GPS::isActive()) GPS::ensureContinuousMode();
+
+    GPSData g = GPS::getData();
+    // A fix must also be usable: a cold-start 4-sat / HDOP 4.8 solution reports fix=true but its
+    // position runs away, so gate on quality and treat a junk fix like no fix at all.
+    bool usable = g.fix && !g.coasting &&
+                  (g.satellites >= FR_MIN_SATS) && (g.hdop > 0) && (g.hdop <= FR_MAX_HDOP);
+
+    if (!usable) {
+        // No/lost/coasting/junk fix: position is meaningless. Sustained loss => DO NO HAM
+        // (indoors/parked), but don't drop on a brief dropout (e.g. urban canyon).
+        if (!frNoFixSince) frNoFixSince = now;
+        frHadFix = false;
+        frMovingSince = 0;
+        frStillSince = 0;
+        if (currentMode == PorkchopMode::WARHOG_MODE && now - frNoFixSince >= FR_NOFIX_DNH_MS) {
+#ifdef FREERANGE_DEBUG
+            SDLog::log("FRRNG", "no fix %us -> DO NO HAM", (unsigned)((now - frNoFixSince) / 1000));
+#endif
+            Display::showToast("FREE RANGE > DO NO HAM", 2000);
+            setMode(PorkchopMode::DNH_MODE);
+            freeRangeActive = true;
+        }
+        return;
+    }
+    frNoFixSince = 0;
+
+    // Fix (re)acquired: the position solution can be briefly garbage as it settles, so hold for a
+    // short settle window and re-anchor fresh before trusting displacement.
+    if (!frHadFix) {
+        frFixSettleUntil = now + FR_SETTLE_MS;
+        frMovingSince = 0;
+        frStillSince = 0;
+        frAnchorValid = false;   // drop the stale anchor; re-seat it after the settle
+#ifdef FREERANGE_DEBUG
+        SDLog::log("FRRNG", "fix (re)acquired sats=%u hdop=%u -> settle %us",
+                   (unsigned)g.satellites, (unsigned)g.hdop, (unsigned)(FR_SETTLE_MS / 1000));
+#endif
+    }
+    frHadFix = true;
+    if ((int32_t)(now - frFixSettleUntil) < 0) return;  // still settling -> hold
+
+    // Seat the anchor on the first good post-settle fix, then measure net displacement from it.
+    if (!frAnchorValid) {
+        frAnchorLat = g.latitude;
+        frAnchorLon = g.longitude;
+        frAnchorValid = true;
+    }
+    double dist = frHaversineM(frAnchorLat, frAnchorLon, g.latitude, g.longitude);
+
+#ifdef FREERANGE_DEBUG
+    SDLog::log("FRRNG", "eval sats=%u hdop=%u distc=%d spdc=%d crs=%d mvage=%u stage=%u mode=%s free=%u largest=%u",
+               (unsigned)g.satellites, (unsigned)g.hdop, (int)(dist * 100.0 + 0.5),
+               (int)(g.speed * 100.0f + 0.5f), (int)(g.course + 0.5f),
+               (unsigned)(frMovingSince ? now - frMovingSince : 0),
+               (unsigned)(frStillSince ? now - frStillSince : 0),
+               currentMode == PorkchopMode::WARHOG_MODE ? "WARHOG" : "DNH",
+               (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+#endif
+
+    if (currentMode == PorkchopMode::DNH_MODE) {
+        // Parked: anchor is the park spot. Promote only after we get FR_DEPART_M away and STAY
+        // away FR_DEPART_MS (a lone position spike snaps back inside and resets the timer).
+        if (dist >= FR_DEPART_M) {
+            if (!frMovingSince) frMovingSince = now;
+            else if (now - frMovingSince >= FR_DEPART_MS) {
+#ifdef FREERANGE_DEBUG
+                SDLog::log("FRRNG", "distc=%d sustained -> WARHOG (free=%u largest=%u)",
+                           (int)(dist * 100.0 + 0.5),
+                           (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+#endif
+                Display::showToast("FREE RANGE > WARHOG", 2000);
+                setMode(PorkchopMode::WARHOG_MODE);
+                freeRangeActive = true;
+                frAnchorLat = g.latitude;   // start WARHOG tracking from here
+                frAnchorLon = g.longitude;
+                frMovingSince = 0;
+                frStillSince = 0;
+            }
+        } else {
+            frMovingSince = 0;              // back inside the radius: a wobble, not a departure
+        }
+    } else {  // WARHOG_MODE
+        // Moving: while we keep covering ground, advance the anchor and reset the still timer.
+        // When we stay within FR_PROGRESS_M of the anchor for FR_STILL_MS, we've stopped.
+        if (dist >= FR_PROGRESS_M) {
+            frAnchorLat = g.latitude;
+            frAnchorLon = g.longitude;
+            frStillSince = 0;
+        } else {
+            if (!frStillSince) frStillSince = now;
+            else if (now - frStillSince >= FR_STILL_MS) {
+#ifdef FREERANGE_DEBUG
+                SDLog::log("FRRNG", "within %dm %us -> DO NO HAM (free=%u largest=%u)",
+                           (int)FR_PROGRESS_M, (unsigned)(FR_STILL_MS / 1000),
+                           (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+#endif
+                Display::showToast("FREE RANGE > DO NO HAM", 2000);
+                setMode(PorkchopMode::DNH_MODE);
+                freeRangeActive = true;
+                frMovingSince = 0;
+                frStillSince = 0;
+                // anchor stays put: it is now the park spot DNH watches for departure from
+            }
+        }
+    }
+}
+
 void Porkchop::update() {
     // Update background network reconnaissance (channel hopping, cleanup)
     NetworkRecon::update();
@@ -288,9 +494,11 @@ void Porkchop::update() {
             bootModePending = false;
         } else if (millis() - bootModeStartMs >= 5000) {
             bootModePending = false;
-            setMode(bootModeTarget);
+            if (bootModeFreeRange) enableFreeRange();
+            else setMode(bootModeTarget);
         }
     }
+    updateFreeRange();
     updateMode();
 
     maybeAutoConditionHeap(currentMode);
@@ -314,7 +522,12 @@ void Porkchop::update() {
 
 void Porkchop::setMode(PorkchopMode mode) {
     if (mode == currentMode) return;
-    
+
+    // FREE RANGE supervisor only governs WARHOG <-> DNH; switching anywhere else exits it.
+    if (mode != PorkchopMode::WARHOG_MODE && mode != PorkchopMode::DNH_MODE) {
+        freeRangeActive = false;
+    }
+
     // Store the mode we're leaving for cleanup
     PorkchopMode oldMode = currentMode;
 
@@ -812,6 +1025,10 @@ void Porkchop::handleInput() {
                 case 'd': // DO NO HAM mode
                 case 'D':
                     setMode(PorkchopMode::DNH_MODE);
+                    break;
+                case 'a': // FREE RANGE auto mode (A = Auto)
+                case 'A':
+                    enableFreeRange();
                     break;
                 case 'f': // File transfer (PORKCHOP COMMANDER)
                 case 'F':

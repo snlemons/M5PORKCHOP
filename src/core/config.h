@@ -65,10 +65,11 @@ enum class BootMode : uint8_t {
     IDLE = 0,
     OINK,
     DNOHAM,
-    WARHOG
+    WARHOG,
+    FREE_RANGE
 };
 
-static constexpr uint8_t BOOT_MODE_COUNT = 4;
+static constexpr uint8_t BOOT_MODE_COUNT = 5;
 
 // ML settings
 struct MLConfig {

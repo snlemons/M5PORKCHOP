@@ -45,6 +45,7 @@
 | [O] OINK MODE     - yoink handshakes. dual-band fangs.       |
 | [D] DO NO HAM     - zero TX. passive recon. zen pig.         |
 | [W] WARHOG        - dual-band wardriving. legs required.     |
+| [A] FREE RANGE    - auto graze. GPS drives the pig.          |
 | [H] SPECTRUM      - 2.4 + 5GHz RF. sinc lobes. physics.      | 
 | [B] PIGGY BLUES   - BLE spam. YOU DIED. in that order.       |
 | [F] FILE XFER     - web UI. civilization achieved.           |
@@ -608,6 +609,59 @@
     the horse had zero ears and somehow still heard the barn.
     we don't question the horse. we question the heap.
 
+----[ 2.10 - FREE RANGE (auto graze) [A]
+
+    the pig off the leash. no hands. GPS holds the reins.
+    roll and it hunts. park and it grazes. you just vibe.
+
+    WHAT IT DOES:
+        one supervisor over two recon modes, switched by motion:
+        - MOVING          -> WARHOG     (wardrive scan. legs moving.)
+        - STILL / no fix   -> DO NO HAM  (zero TX. passive capture.)
+
+    MOVEMENT DETECTION (GPS net displacement):
+        NOT Doppler ground speed. on-device logs proved speed is useless
+        indoors: sitting still with a healthy fix (9 sats, HDOP 1.5) the
+        Doppler solution ghosts a coherent fake "walk" -- it ramped past
+        3 km/h with a steady bearing (beating a speed+heading gate), then
+        oscillated 0.15..6.67 km/h and rarely sat under 1 km/h long enough
+        to demote. so speed/heading can't tell parked from walking.
+
+        position scatters too, but while you're still it stays BOUNDED --
+        both in distance AND in time. near a window it wandered < 34 m; deeper
+        in a room, worse multipath crept it to 55 m in a slow monotonic ramp
+        (with Doppler speed elevated too, so neither distance nor speed alone
+        separates it from a slow walk). but that drift HELD past 50 m for only
+        ~5s before falling back, whereas a real departure holds and keeps
+        climbing. so FREE RANGE anchors a point and watches both how far AND
+        how long you stay away from it:
+
+        thresholds (sized from on-device logs; the debug build logs net
+        displacement, distc = metres x100, to retune):
+        - >= 50 m from the park spot, HELD ~10s      -> WARHOG
+          (bounded indoor drift falls back by ~5s; the long hold rejects it)
+        - in WARHOG: cover >= 25 m and the anchor advances with you;
+          stay within 25 m of it for ~45s             -> DO NO HAM
+          (the 25 m / 45 s pair = an implied 2 km/h floor: below that you
+          read as parked. 50 m / 20 s implied 9 km/h, above walking pace,
+          so WARHOG flapped on/off during a walk -- this keeps it sticky.)
+        - no/lost/junk fix >= 15s                     -> DO NO HAM (parked)
+        a fix must be usable to count: >= 5 sats and HDOP <= 3.0. a cold
+        junk fix (4 sats, HDOP 4.8) once ran its position away ~84 m and
+        false-promoted, so sub-gate fixes are treated as no fix at all.
+        a short settle after a GPS (re)acquire ignores startup garbage and
+        re-seats the anchor fresh.
+        keeps GPS awake while active so motion is sensed even in
+        DO NO HAM (WARHOG's power-save sleep is overridden here).
+
+    ACTIVATION (three ways):
+        - [A] from IDLE ("Auto". F was already taken.)
+        - RECON > FREERNG
+        - SETTINGS > Boot Mode > FREERNG (boots straight into it)
+
+    starts in DO NO HAM and promotes itself once you move.
+    the pig decides. the pig was always going to decide.
+
 ------------------------------------------------------------------------
 
 --[ 3 - THE PIGLET (mood, avatar, weather)
@@ -1077,6 +1131,7 @@
         BLUES        - PIGGY BLUES BLE chaos
 
     RECON:
+        FREERNG      - FREE RANGE auto-switch (WARHOG/DO NO HAM)
         DNOHAM       - DO NO HAM passive mode
         WARHOG       - wardriving
         SPCTRM       - spectrum analyzer
@@ -1141,6 +1196,7 @@
     [O] OINK MODE         active hunt
     [D] DO NO HAM         passive recon
     [W] WARHOG            wardriving
+    [A] FREE RANGE        auto graze (GPS)
     [H] SPECTRUM          RF analysis
     [B] PIGGY BLUES       BLE chaos
     [F] FILE TRANSFER     web file manager

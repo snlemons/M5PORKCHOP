@@ -67,6 +67,26 @@ static std::atomic<bool> stopRequested{false};
 // Set by scan task just before self-deleting, used for safe cleanup in stop()
 static std::atomic<bool> scanTaskExited{false};
 
+// ---- Incremental scan-result drain ---------------------------------------
+// State for consuming one scan's results a few networks per update() tick.
+// The two wardrive files stay open across the drain of a single scan and are
+// closed when it finishes (preserving the open-once-per-scan win and per-scan
+// durability). s_draining gates update() so no new scan starts — and the WiFi
+// driver's results stay valid — until the last network is read.
+static const int DRAIN_BATCH = 4;   // networks processed per update() tick
+
+static bool     s_draining       = false;
+static int      s_drainIndex     = 0;
+static int      s_drainCount     = 0;
+static GPSData  s_drainGps        = {};
+static bool     s_drainHasGPS     = false;
+static File     s_drainCsv;        // held open for the whole WARHOG session
+static File     s_drainWigle;      // held open for the whole WARHOG session
+static bool     s_filesOpen       = false;  // handles open across scans this session
+static bool     s_drainFilesReady = false;  // this scan may write (open + GPS fix)
+static uint32_t s_drainNew        = 0;
+static uint32_t s_drainGeo        = 0;
+
 // Helper: Open SD file with retry logic
 static File openFileWithRetry(const char* path, const char* mode) {
     File f;
@@ -215,6 +235,7 @@ void WarhogMode::start() {
     savedCount = 0;
     currentFilename[0] = '\0';
     currentWigleFilename[0] = '\0';
+    s_filesOpen = false;   // wardrive handles opened lazily on the first geotagged scan
 
     resetSeenTracking();
     seedCapturedFromOink();
@@ -301,7 +322,10 @@ void WarhogMode::stop() {
     }
     scanInProgress = false;
     scanResult = -2;
-    
+
+    // If a scan-result drain was mid-flight, close its files and drop results.
+    abortScanDrain();
+
     // Stop grass animation
     Avatar::setGrassMoving(false);
     Avatar::waveRipple(WaveMode::NONE);
@@ -369,7 +393,7 @@ void WarhogMode::scanTask(void* pvParameters) {
 
 void WarhogMode::update() {
     if (!running) return;
-    
+
     uint32_t now = millis();
     static uint32_t lastPhraseTime = 0;
     static bool lastGPSState = false;
@@ -423,13 +447,21 @@ void WarhogMode::update() {
         lastPhraseTime = now;
     }
     
+    // Drain a completed scan a few networks per tick so the display stays live.
+    // No new scan can start while draining (we return here, and the scan
+    // results must stay valid until the last network is read), so the save
+    // always finishes before the next scan is due.
+    if (s_draining) {
+        stepScanDrain();
+        return;
+    }
+
     // Check if background scan task is complete
     if (scanInProgress) {
         if (scanResult >= 0) {
-            // Scan done
+            // Scan done — begin the incremental drain (processed over next ticks)
             scanInProgress = false;
-            processScanResults();
-            scanResult = -2;  // Reset for next scan
+            beginScanDrain();
         } else if (scanTaskHandle == NULL && scanResult == -2) {
             // Task ended but no result - something went wrong
             scanInProgress = false;
@@ -443,10 +475,10 @@ void WarhogMode::update() {
             scanResult = -2;
             WiFi.scanDelete();
         }
-        // Still running - just return (UI stays responsive)
+        // Still running / just started draining - return (UI stays responsive)
         return;
     }
-    
+
     // Start new scan if interval elapsed and not already scanning
     if (now - lastScanTime >= scanInterval) {
         // Best-effort: keep C5 scan data fresh for dual-band logging.
@@ -492,13 +524,17 @@ void WarhogMode::performScan() {
     );
     
     if (scanTaskHandle == NULL) {
-        // Fallback: run sync scan on main thread if task creation fails
+        // Fallback: run sync scan on main thread if task creation fails.
+        // No background task to spread the drain across ticks, so drain it
+        // synchronously here (rare degenerate path).
         scanInProgress = false;
         scanResult = WiFi.scanNetworks(false, true);
         if (scanResult >= 0) {
-            processScanResults();
+            beginScanDrain();
+            while (s_draining) stepScanDrain();
+        } else {
+            scanResult = -2;
         }
-        scanResult = -2;
     }
 }
 
@@ -528,15 +564,11 @@ bool WarhogMode::ensureCSVFileReady() {
     return true;
 }
 
-// Append single network to CSV file
-void WarhogMode::appendCSVEntry(const uint8_t* bssid, const char* ssid,
+// Append single network row to an already-open CSV handle.
+// The caller owns the handle (opened once per scan) and closes it.
+void WarhogMode::appendCSVEntry(fs::File& f, const uint8_t* bssid, const char* ssid,
                                  int8_t rssi, uint8_t channel, wifi_auth_mode_t auth,
                                  double lat, double lon, double alt) {
-    if (!ensureCSVFileReady()) return;
-    
-    File f = openFileWithRetry(currentFilename, FILE_APPEND);
-    if (!f) return;
-
     f.printf("%02X:%02X:%02X:%02X:%02X:%02X,",
             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
     writeCSVField(f, ssid);
@@ -544,7 +576,6 @@ void WarhogMode::appendCSVEntry(const uint8_t* bssid, const char* ssid,
     f.printf("%d,%d,%s,%.6f,%.6f,%.1f,%lu\n",
             rssi, channel, authModeToString(auth),
             lat, lon, alt, millis());
-    f.close();
 }
 
 // Check if WiGLE file needs rotation due to size
@@ -632,15 +663,11 @@ static int channelToFrequency(uint8_t channel) {
     return 0;
 }
 
-// Append single network to WiGLE file
-void WarhogMode::appendWigleEntry(const uint8_t* bssid, const char* ssid,
+// Append single network row to an already-open WiGLE handle.
+// The caller owns the handle (opened once per scan) and closes it.
+void WarhogMode::appendWigleEntry(fs::File& f, const uint8_t* bssid, const char* ssid,
                                    int8_t rssi, uint8_t channel, wifi_auth_mode_t auth,
                                    double lat, double lon, double alt, double accuracy) {
-    if (!ensureWigleFileReady()) return;
-    
-    File f = openFileWithRetry(currentWigleFilename, FILE_APPEND);
-    if (!f) return;
-    
     // MAC (BSSID with colons)
     f.printf("%02X:%02X:%02X:%02X:%02X:%02X,",
             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
@@ -687,43 +714,69 @@ void WarhogMode::appendWigleEntry(const uint8_t* bssid, const char* ssid,
     
     // RCOIs (empty), MfgrId (empty), Type (WIFI)
     f.println(",,WIFI");
-    
-    f.close();
 }
 
-void WarhogMode::processScanResults() {
+void WarhogMode::beginScanDrain() {
     int n = scanResult;
-    
     if (n < 0) {
         WiFi.scanDelete();
+        scanResult = -2;
         return;
     }
-    
-    // Get current GPS data - check for valid fix, fall back to C5 GPS if local unavailable
-    GPSData gpsData = GPS::getData();
-    bool hasGPS = GPS::hasFix();
-    if (!hasGPS && JanusHog::hasC5GPSFix()) {
-        gpsData = JanusHog::getC5GPSData();
-        hasGPS = true;
+
+    // Snapshot the GPS fix once for the whole scan. Every AP in one scan pass
+    // is legitimately "seen" at the same moment, and the drain finishes in well
+    // under a second, so a single timestamp/position for all rows is correct
+    // (and avoids a mutex-guarded GPS read per network).
+    s_drainGps = GPS::getData();
+    s_drainHasGPS = GPS::hasFix();
+    if (!s_drainHasGPS && JanusHog::hasC5GPSFix()) {
+        s_drainGps = JanusHog::getC5GPSData();
+        s_drainHasGPS = true;
     }
-    
-    SDLOG("WARHOG", "Processing %d networks (GPS: %s)", n, hasGPS ? "yes" : "no");
-    
-    uint32_t newThisScan = 0;
-    uint32_t geotaggedThisScan = 0;
-    
-    // Process each network with periodic yield to prevent WDT issues
-    for (int i = 0; i < n; i++) {
-        // Yield periodically during long processing loops to prevent WDT
-        if (i % 5 == 0) {
-            yield(); // Allow other tasks to run
+
+    SDLOG("WARHOG", "Processing %d networks (GPS: %s)", n, s_drainHasGPS ? "yes" : "no");
+
+    s_drainCount = n;
+    s_drainIndex = 0;
+    s_drainNew = 0;
+    s_drainGeo = 0;
+
+    // Open the wardrive files ONCE PER SESSION and keep them open across scans.
+    // Re-opening every scan cost ~300 ms in a single tick (FAT/dir walk) and was
+    // the real WARHOG freeze. We only (re)open when not already open — the first
+    // geotagged scan, or after a WiGLE rotation. finishScanDrain() flushes each
+    // scan (durability unchanged from the old per-scan close); stop() closes.
+    if (!s_filesOpen && Config::isSDAvailable() && s_drainHasGPS) {
+        if (ensureCSVFileReady() && ensureWigleFileReady()) {
+            s_drainCsv = openFileWithRetry(currentFilename, FILE_APPEND);
+            s_drainWigle = openFileWithRetry(currentWigleFilename, FILE_APPEND);
+            s_filesOpen = (bool)s_drainCsv && (bool)s_drainWigle;
+            if (!s_filesOpen) {
+                if (s_drainCsv) s_drainCsv.close();
+                if (s_drainWigle) s_drainWigle.close();
+            }
         }
+    }
+    // Writable this scan only if the handles are open and we have a position fix.
+    s_drainFilesReady = s_filesOpen && s_drainHasGPS;
+
+    s_draining = true;
+}
+
+void WarhogMode::stepScanDrain() {
+    if (!s_draining) return;
+
+    int processed = 0;
+    while (s_drainIndex < s_drainCount && processed < DRAIN_BATCH) {
+        int i = s_drainIndex++;
+        processed++;
 
         uint8_t* bssidPtr = WiFi.BSSID(i);
         if (!bssidPtr) continue;
-        
+
         uint64_t bssidKey = bssidToKey(bssidPtr);
-        
+
         // Skip if already processed this session (Bloom filter)
         if (bloomTest(seenBloom, SEEN_BLOOM_MASK, SEEN_BLOOM_HASHES, bssidKey)) {
             continue;
@@ -740,8 +793,8 @@ void WarhogMode::processScanResults() {
                 bountyPool[pick] = bssidKey;
             }
         }
-        
-        // Extract SSID to stack buffer — avoids heap String for each of 50+ networks
+
+        // Extract SSID to stack buffer — avoids heap String for each network
         char ssidBuf[33];
         strncpy(ssidBuf, WiFi.SSID(i).c_str(), sizeof(ssidBuf) - 1);
         ssidBuf[sizeof(ssidBuf) - 1] = '\0';
@@ -749,15 +802,15 @@ void WarhogMode::processScanResults() {
         int8_t rssi = WiFi.RSSI(i);
         uint8_t channel = WiFi.channel(i);
         wifi_auth_mode_t authmode = WiFi.encryptionType(i);
-        
+
         // Validate extracted data to prevent potential crashes
         if (!ssid || strlen(ssid) > 32) continue;
         if (channel == 0 || channel > 165) continue; // Valid WiFi channels are 1-165
 
         // Update statistics
         totalNetworks++;
-        newThisScan++;
-        
+        s_drainNew++;
+
         // Track auth types
         switch (authmode) {
             case WIFI_AUTH_OPEN:
@@ -778,28 +831,34 @@ void WarhogMode::processScanResults() {
                 XP::addXP(XPEvent::NETWORK_FOUND);
                 break;
         }
-        
-        // Write to files based on GPS status
-        if (Config::isSDAvailable()) {
-            if (hasGPS) {
-                // Full wardriving: both CSV, WiGLE, and ML
-                appendCSVEntry(bssidPtr, ssid, rssi, channel, authmode,
-                              gpsData.latitude, gpsData.longitude, gpsData.altitude);
-                
-                // WiGLE format export (HDOP * 5 as rough accuracy estimate in meters)
-                double accuracy = gpsData.hdop > 0 ? gpsData.hdop * 5.0 : 10.0;
-                if (gpsData.coasting && accuracy < 30.0) accuracy = 30.0;
-                appendWigleEntry(bssidPtr, ssid, rssi, channel, authmode,
-                                gpsData.latitude, gpsData.longitude, gpsData.altitude, accuracy);
-                
-                savedCount++;
-                geotaggedThisScan++;
-                XP::addXP(XPEvent::WARHOG_LOGGED);  // +2 XP for geotagged network
-            }
+
+        // Write to the per-scan file handles (only open when SD + GPS present).
+        if (s_drainFilesReady) {
+            appendCSVEntry(s_drainCsv, bssidPtr, ssid, rssi, channel, authmode,
+                           s_drainGps.latitude, s_drainGps.longitude, s_drainGps.altitude);
+
+            // WiGLE format export (HDOP * 5 as rough accuracy estimate in meters)
+            double accuracy = s_drainGps.hdop > 0 ? s_drainGps.hdop * 5.0 : 10.0;
+            if (s_drainGps.coasting && accuracy < 30.0) accuracy = 30.0;
+            appendWigleEntry(s_drainWigle, bssidPtr, ssid, rssi, channel, authmode,
+                             s_drainGps.latitude, s_drainGps.longitude, s_drainGps.altitude, accuracy);
+
+            savedCount++;
+            s_drainGeo++;
+            XP::addXP(XPEvent::WARHOG_LOGGED);  // +2 XP for geotagged network
         }
     }
 
+    // More local networks to drain on the next tick
+    if (s_drainIndex < s_drainCount) return;
+
+    // Local list done — finish the C5 add-on and close out this scan.
+    finishScanDrain();
+}
+
+void WarhogMode::finishScanDrain() {
     // --- Dual-band add-on: 5GHz networks from JanusHog (injected into recon) ---
+    // Bounded (<=64) and usually absent; processed in one shot on the final tick.
     if (JanusHog::isConnected()) {
         struct C5Net {
             uint8_t bssid[6];
@@ -854,7 +913,7 @@ void WarhogMode::processScanResults() {
             if (cn.channel == 0 || cn.channel > 165) continue;
 
             totalNetworks++;
-            newThisScan++;
+            s_drainNew++;
 
             switch (cn.authmode) {
                 case WIFI_AUTH_OPEN:
@@ -876,29 +935,69 @@ void WarhogMode::processScanResults() {
                     break;
             }
 
-            if (Config::isSDAvailable() && hasGPS) {
-                appendCSVEntry(cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
-                               gpsData.latitude, gpsData.longitude, gpsData.altitude);
+            if (s_drainFilesReady) {
+                appendCSVEntry(s_drainCsv, cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
+                               s_drainGps.latitude, s_drainGps.longitude, s_drainGps.altitude);
 
-                double accuracy = gpsData.hdop > 0 ? gpsData.hdop * 5.0 : 10.0;
-                if (gpsData.coasting && accuracy < 30.0) accuracy = 30.0;
-                appendWigleEntry(cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
-                                 gpsData.latitude, gpsData.longitude, gpsData.altitude, accuracy);
+                double accuracy = s_drainGps.hdop > 0 ? s_drainGps.hdop * 5.0 : 10.0;
+                if (s_drainGps.coasting && accuracy < 30.0) accuracy = 30.0;
+                appendWigleEntry(s_drainWigle, cn.bssid, cn.ssid, cn.rssi, cn.channel, cn.authmode,
+                                 s_drainGps.latitude, s_drainGps.longitude, s_drainGps.altitude, accuracy);
 
                 savedCount++;
-                geotaggedThisScan++;
+                s_drainGeo++;
                 XP::addXP(XPEvent::WARHOG_LOGGED);
             }
         }
     }
-    
-    // Trigger mood update if we found new networks
-    if (newThisScan > 0) {
-        Mood::onWarhogFound(nullptr, 0);
-        SDLOG("WARHOG", "Found %lu new (%lu geotagged)", newThisScan, geotaggedThisScan);
+
+    // Flush (not close) at the end of each scan: data is synced to the card
+    // every scan, so durability matches the old per-scan close — but we skip the
+    // per-scan re-open that caused the freeze. The handles stay open for the
+    // next scan and are closed in stop()/abortScanDrain().
+    if (s_filesOpen) {
+        s_drainCsv.flush();
+        s_drainWigle.flush();
+
+        // Rotate the WiGLE file once it passes the upload-size limit. size() on
+        // an open handle is an in-RAM read (no stat-open): close the handles and
+        // clear the WiGLE name so the next scan opens a fresh WiGLE file. The raw
+        // CSV name is kept, so that file simply continues.
+        if (s_drainWigle.size() >= WIGLE_FILE_MAX_SIZE) {
+            s_drainCsv.close();
+            s_drainWigle.close();
+            s_filesOpen = false;
+            currentWigleFilename[0] = '\0';
+        }
     }
-    
+    s_drainFilesReady = false;
+
+    // Trigger mood update if we found new networks
+    if (s_drainNew > 0) {
+        Mood::onWarhogFound(nullptr, 0);
+        SDLOG("WARHOG", "Found %lu new (%lu geotagged)", s_drainNew, s_drainGeo);
+    }
+
     WiFi.scanDelete();
+    scanResult = -2;      // ready for the next scan
+    s_draining = false;
+}
+
+void WarhogMode::abortScanDrain() {
+    // Drop any unread results from an in-progress drain.
+    if (s_draining) {
+        WiFi.scanDelete();
+        s_draining = false;
+    }
+    // Close the session wardrive handles (held open across scans). close()
+    // flushes, so everything written up to now is durable.
+    if (s_filesOpen) {
+        s_drainCsv.close();
+        s_drainWigle.close();
+        s_filesOpen = false;
+    }
+    s_drainFilesReady = false;
+    scanResult = -2;
 }
 
 bool WarhogMode::hasGPSFix() {

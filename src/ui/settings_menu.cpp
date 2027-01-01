@@ -187,7 +187,8 @@ static const char* const kBootModeLabels[BOOT_MODE_COUNT] = {
     "IDLE",
     "OINK",
     "DN0HAM",
-    "WARHOG"
+    "WARHOG",
+    "FREERNG"
 };
 
 static const uint32_t kGpsBaudRates[] = {9600, 38400, 57600, 115200};

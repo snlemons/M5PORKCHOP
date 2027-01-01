@@ -62,6 +62,11 @@ static const char* const H_WARHOG[] = {
     "PORK TRACKS. NO THOUGHTS.",
     "WPE IS A MYTH."
 };
+static const char* const H_FREERNG[] = {
+    "ROLL = PATROL. PARK = PREY.",
+    "GPS DRIVES. YOU JUST VIBE.",
+    "AUTO GRAZE. FEED THE HASHCAT."
+};
 static const char* const H_SPCTRM[] = {
     "WATCH AIR MELT. RF THERAPY SESSION.",
     "SPECTRUM BUSY. LIKE MY ANXIETY.",
@@ -173,6 +178,7 @@ const uint8_t Menu::GROUP_ATTACK_SIZE = sizeof(GROUP_ATTACK) / sizeof(GROUP_ATTA
 
 // Group: RECON - passive RX intelligence
 const MenuItem Menu::GROUP_RECON[] = {
+    {"AF", "FREERNG", 23, H_FREERNG, (uint8_t)(sizeof(H_FREERNG)/sizeof(H_FREERNG[0]))},
     {"o~", "DNOHAM",  14, H_DNOHAM, (uint8_t)(sizeof(H_DNOHAM)/sizeof(H_DNOHAM[0]))},
     {"<>", "WARHOG",  2,  H_WARHOG, (uint8_t)(sizeof(H_WARHOG)/sizeof(H_WARHOG[0]))},
     {"~~", "SPCTRM", 10,  H_SPCTRM, (uint8_t)(sizeof(H_SPCTRM)/sizeof(H_SPCTRM[0]))}
