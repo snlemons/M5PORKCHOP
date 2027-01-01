@@ -65,6 +65,7 @@
     | test_string_escape/test_string_escape.cpp     | XML/CSV escaping (45 tests)|
     | test_feature_vector/test_feature_vector.cpp   | Feature mapping (27 tests)|
     | test_mac_utils/test_mac_utils.cpp             | MAC/PCAP/deauth (68 tests)|
+    | test_sd_driver/test_sd_driver.cpp             | lib/SD writes vs a fake card (13)|
     +-----------------------------------------------+---------------------------+
 
 
