@@ -121,6 +121,7 @@ public:
     static void updateDimming();      // Call in update loop
     static bool isDimmed() { return dimmed; }
     static bool isScreenOff() { return screenForcedOff; }
+    static bool isScreenAutoOff() { return screenForcedOff && screenOffByTimer; }  // Off by DIM AFTER, not G0
     static void toggleScreenPower(); // Toggle screen on/off
 
     // Screenshot
@@ -160,6 +161,7 @@ private:
     static uint32_t lastActivityTime;
     static bool dimmed;
     static bool screenForcedOff;
+    static bool screenOffByTimer;
     
     // Screenshot state
     static bool snapping;
@@ -182,6 +184,7 @@ private:
     
     static void drawFrame(PorkchopMode mode);
     static void updateScreenOff(PorkchopMode mode);  // Non-drawing work of a frame
+    static void turnScreenOff(bool byTimer);
     static void wakeScreen();
     static void drawTopBar();
     static void drawBottomBar();

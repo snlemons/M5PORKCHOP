@@ -181,6 +181,7 @@ bool Display::mlStatus = false;
 uint32_t Display::lastActivityTime = 0;
 bool Display::dimmed = false;
 bool Display::screenForcedOff = false;
+bool Display::screenOffByTimer = false;
 bool Display::snapping = false;
 
 // Screen shake state
@@ -3136,6 +3137,13 @@ void Display::updateScreenOff(PorkchopMode mode) {
     }
 }
 
+void Display::turnScreenOff(bool byTimer) {
+    screenForcedOff = true;
+    screenOffByTimer = byTimer;
+    dimmed = true;
+    M5.Display.setBrightness(0);
+}
+
 void Display::wakeScreen() {
     screenForcedOff = false;
     dimmed = false;
@@ -3161,9 +3169,7 @@ void Display::resetDimTimer() {
 
 void Display::toggleScreenPower() {
     if (!screenForcedOff) {
-        screenForcedOff = true;
-        dimmed = true;
-        M5.Display.setBrightness(0);
+        turnScreenOff(false);
         return;
     }
 
@@ -3180,8 +3186,12 @@ void Display::updateDimming() {
     
     if (!dimmed && elapsed >= timeout) {
         // Time to dim
-        dimmed = true;
         uint8_t dimLevel = Config::personality().dimLevel;
+        if (dimLevel == 0) {
+            turnScreenOff(true);  // Nothing to see, so stop drawing too
+            return;
+        }
+        dimmed = true;
         M5.Display.setBrightness(dimLevel * 255 / 100);
     }
 }

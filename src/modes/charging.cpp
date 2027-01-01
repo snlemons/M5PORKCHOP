@@ -158,7 +158,10 @@ void ChargingMode::stop() {
     lastEstimateVoltage = 0.0f;
     lastEstimateMs = 0;
     
-    // Restore display brightness, unless the screen was turned off (unplugging exits by itself)
+    // Unplugging exits by itself: that wakes a screen that timed out, but not one turned off with G0
+    if (Display::isScreenAutoOff()) {
+        Display::resetDimTimer();
+    }
     if (!Display::isScreenOff()) {
         uint8_t brightness = Config::personality().brightness;
         M5.Display.setBrightness(brightness * 255 / 100);
