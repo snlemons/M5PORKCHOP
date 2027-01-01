@@ -38,8 +38,8 @@
     String validation, channel helpers, RSSI conversion, time units, GPS
     distance, NMEA parsing, beacon parsing, string escaping, MAC utilities,
     PCAP structure, deauth frames, handshake capture rules, SD card writes,
-    CPU clock policy, and the whole XP/leveling system. If you break
-    something, you'll know before CI yells at you.
+    CPU clock policy, screen brightness, and the whole XP/leveling system. If
+    you break something, you'll know before CI yells at you.
 
 
 --[ 2 - Test Structure
@@ -61,6 +61,7 @@
     | test_gps_nmea/test_gps_nmea.cpp                         | NMEA checksums, fix gate |
     | test_mac_utils/test_mac_utils.cpp                       | MAC/PCAP/deauth          |
     | test_oink_capture_filters/test_oink_capture_filters.cpp | OINK capture rules       |
+    | test_screen_brightness/test_screen_brightness.cpp       | Lit and dimmed backlight |
     | test_sd_driver/test_sd_driver.cpp                       | lib/SD vs a fake card    |
     | test_string_escape/test_string_escape.cpp               | XML/CSV escaping         |
     | test_utils/test_utils.cpp                               | Utility functions        |

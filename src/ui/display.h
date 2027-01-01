@@ -118,6 +118,7 @@ public:
     
     // Screen dimming
     static void resetDimTimer();      // Call on any user input
+    static void applyLitBrightness(); // Set the lit brightness for the current mode
     static void updateDimming();      // Call in update loop
     static bool isDimmed() { return dimmed; }
     static bool isScreenOff() { return screenForcedOff; }
