@@ -5,7 +5,6 @@
 #include "../core/wifi_utils.h"
 #include "../core/network_recon.h"
 #include "../gps/gps.h"
-#include "../core/config.h"
 #include "../core/xp.h"
 #include <M5Cardputer.h>
 #include <esp_wifi.h>
@@ -107,8 +106,8 @@ void ChargingMode::start() {
         Serial.println("[CHARGING] BLE deinitialized");
     }
     
-    // Dim display to minimum
-    M5.Display.setBrightness(10);
+    // Use charging mode's own low brightness
+    Display::applyLitBrightness();
     
     // Initialize state
     running = true;
@@ -162,8 +161,7 @@ void ChargingMode::stop() {
     if (!Display::isScreenOff() || Display::isScreenAutoOff()) {
         Display::resetDimTimer();
         // start() lowered the brightness without marking the screen dimmed, so always restore it here
-        uint8_t brightness = Config::personality().brightness;
-        M5.Display.setBrightness(brightness * 255 / 100);
+        Display::applyLitBrightness();
     }
     
     // Wake GPS if it was enabled

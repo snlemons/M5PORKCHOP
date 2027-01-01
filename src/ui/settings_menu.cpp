@@ -615,7 +615,7 @@ static bool setSettingValue(SettingId id, int value) {
             if (Config::personality().brightness == newVal) return false;
             Config::personality().brightness = newVal;
             Display::resetDimTimer();
-            M5.Display.setBrightness(newVal * 255 / 100);
+            Display::applyLitBrightness();
             return true;
         }
         case SET_SOUND: {

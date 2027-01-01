@@ -140,7 +140,7 @@ void setup() {
     Display::showBootSplash();
 
     // Apply saved brightness
-    M5.Display.setBrightness(Config::personality().brightness * 255 / 100);
+    Display::applyLitBrightness();
 
     // Initialize piglet personality
     Avatar::init();

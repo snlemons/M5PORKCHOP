@@ -42,6 +42,7 @@
 #include "unlockables_menu.h"
 #include "bounty_menu.h"
 #include "sd_format_menu.h"
+#include "screen_brightness.h"
 #include "../core/heap_health.h"
 #include "../core/janus_hog.h"
 
@@ -3149,8 +3150,12 @@ void Display::wakeScreen() {
     dimmed = false;
     // The panel still holds the frame from when it went off: redraw before the backlight comes on
     drawFrame(porkchop.getMode());
-    uint8_t brightness = Config::personality().brightness;
-    M5.Display.setBrightness(brightness * 255 / 100);
+    applyLitBrightness();
+}
+
+// setMode() changes the mode before it calls stop() and start(), so both get the new mode's level
+void Display::applyLitBrightness() {
+    M5.Display.setBrightness(ScreenBrightness::lit(porkchop.getMode(), Config::personality().brightness));
 }
 
 void Display::resetDimTimer() {
@@ -3160,10 +3165,8 @@ void Display::resetDimTimer() {
         return;
     }
     if (dimmed) {
-        // Restore full brightness
         dimmed = false;
-        uint8_t brightness = Config::personality().brightness;
-        M5.Display.setBrightness(brightness * 255 / 100);
+        applyLitBrightness();
     }
 }
 
@@ -3192,7 +3195,7 @@ void Display::updateDimming() {
             return;
         }
         dimmed = true;
-        M5.Display.setBrightness(dimLevel * 255 / 100);
+        M5.Display.setBrightness(ScreenBrightness::dimmed(M5.Display.getBrightness(), dimLevel));
     }
 }
 
