@@ -38,6 +38,7 @@
 #include "challenges.h"
 #include "stress_test.h"
 #include "network_recon.h"
+#include "cpu_clock.h"
 #include "wifi_utils.h"
 #include <esp_heap_caps.h>
 #include <esp_attr.h>
@@ -106,6 +107,24 @@ static const char* bootModeLabel(BootMode mode) {
 }
 
 static bool healthBootToastShown = false;
+
+static CpuClock::Governor cpuClock;
+
+// setCpuFrequencyMhz() returns early when the clock already matches.
+static void raiseCpuClock() {
+    setCpuFrequencyMhz(cpuClock.raise(millis()));
+}
+
+static void updateCpuClock(PorkchopMode mode, bool freeRange) {
+    CpuClock::Inputs in = {};
+    in.mode = mode;
+    in.inputActive = M5Cardputer.Keyboard.isPressed() || digitalRead(0) == LOW;
+    in.freeRange = freeRange;
+    in.reconActive = NetworkRecon::isRunning() || NetworkRecon::isPaused();
+    in.c5Active = JanusHog::getState() != C5State::OFF;
+    in.wifiConnected = WiFi.status() == WL_CONNECTED;
+    setCpuFrequencyMhz(cpuClock.update(in, millis()));
+}
 
 Porkchop::Porkchop()
     : currentMode(PorkchopMode::IDLE)
@@ -483,6 +502,7 @@ void Porkchop::update() {
     
     processEvents();
     yield(); // Allow other tasks to run between operations
+    updateCpuClock(currentMode, freeRangeActive);  // before input, so a key press runs at full clock
     handleInput();
     yield(); // Allow other tasks to run between operations
     
@@ -522,6 +542,9 @@ void Porkchop::update() {
 
 void Porkchop::setMode(PorkchopMode mode) {
     if (mode == currentMode) return;
+
+    // Every mode switch goes through here, including boot mode, FREE RANGE and auto exits.
+    raiseCpuClock();
 
     // FREE RANGE supervisor only governs WARHOG <-> DNH; switching anywhere else exits it.
     if (mode != PorkchopMode::WARHOG_MODE && mode != PorkchopMode::DNH_MODE) {
