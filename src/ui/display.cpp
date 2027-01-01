@@ -265,6 +265,15 @@ void Display::init() {
 uint8_t* Display::mainCanvasBuffer() { return s_mainCanvasBuf; }
 size_t   Display::mainCanvasBufferSize() { return kMainCanvasBytes; }
 
+static bool usesAvatarWeather(PorkchopMode mode) {
+    return mode == PorkchopMode::IDLE ||
+        mode == PorkchopMode::OINK_MODE ||
+        mode == PorkchopMode::DNH_MODE ||
+        mode == PorkchopMode::WARHOG_MODE ||
+        mode == PorkchopMode::PIGGYBLUES_MODE ||
+        mode == PorkchopMode::BACON_MODE;
+}
+
 void Display::update() {
     // Apply any pending top-bar message requests from worker tasks
     char pendingMsg[96];
@@ -286,12 +295,49 @@ void Display::update() {
     // Update heap health state (rate-limited)
     HeapHealth::update();
 
+    // Check for screen dimming
+    updateDimming();
+
+    PorkchopMode mode = porkchop.getMode();
+
+    // Bird kills award XP, so weather keeps running with the screen off
+    if (usesAvatarWeather(mode)) {
+        Weather::setMoodLevel(Mood::getEffectiveHappiness());
+        Weather::update();
+    }
+
+    // These two handle input and autosave here, not in Porkchop::updateMode()
+    if (mode == PorkchopMode::MENU) {
+        Menu::update();
+    } else if (mode == PorkchopMode::SETTINGS) {
+        SettingsMenu::update();
+    }
+
+    if (screenForcedOff) {
+        updateScreenOff(mode);
+    } else {
+        drawFrame(mode);
+    }
+
+    // Frame pacing: yield unused CPU time to RTOS scheduler.
+    // Spectrum mode runs uncapped for smooth sinc animation; all other modes target ~30 FPS.
+    // With the screen off Spectrum is paced too, or its loop would spin with nothing to draw.
+    // delay() yields to FreeRTOS idle task, feeds WDT, and allows WiFi task to run.
+    if (mode != PorkchopMode::SPECTRUM_MODE || screenForcedOff) {
+        static uint32_t lastFrameMs = 0;
+        uint32_t frameNow = millis();
+        uint32_t frameElapsed = frameNow - lastFrameMs;
+        if (frameElapsed < 33) {
+            delay(33 - frameElapsed);
+        }
+        lastFrameMs = millis();
+    }
+}
+
+void Display::drawFrame(PorkchopMode mode) {
     // Cache theme colors once per frame
     const uint16_t fg = getColorFG();
     const uint16_t bg = getColorBG();
-
-    // Check for screen dimming
-    updateDimming();
 
     // SD Format mode hides bars to save RAM for disk operations
     bool barsHidden = SdFormatMenu::areBarsHidden() || ChargingMode::areBarsHidden();
@@ -304,21 +350,11 @@ void Display::update() {
         bottomBar.fillSprite(bg);
     }
 
-    PorkchopMode mode = porkchop.getMode();
-    bool useAvatarWeather = (mode == PorkchopMode::IDLE ||
-        mode == PorkchopMode::OINK_MODE ||
-        mode == PorkchopMode::DNH_MODE ||
-        mode == PorkchopMode::WARHOG_MODE ||
-        mode == PorkchopMode::PIGGYBLUES_MODE ||
-        mode == PorkchopMode::BACON_MODE);
-
     // Draw main content based on mode - reset all canvas state
     // Thunder flash inverts the background color, FG becomes BG
     // This must happen BEFORE avatar is drawn so pig/grass/rain can use inverted colors
     uint16_t bgColor = bg;
-    if (useAvatarWeather) {
-        Weather::setMoodLevel(Mood::getEffectiveHappiness());
-        Weather::update();
+    if (usesAvatarWeather(mode)) {
         Avatar::setThunderFlash(Weather::isThunderFlashing());
         bgColor = Weather::isThunderFlashing() ? fg : bg;
     } else {
@@ -362,12 +398,10 @@ void Display::update() {
             
         case PorkchopMode::MENU:
             // Draw menu
-            Menu::update();
             Menu::draw(mainCanvas);
             break;
             
         case PorkchopMode::SETTINGS:
-            SettingsMenu::update();
             SettingsMenu::draw(mainCanvas);
             break;
             
@@ -592,19 +626,6 @@ void Display::update() {
         drawBottomBar();
     }
     pushAll();
-
-    // Frame pacing: yield unused CPU time to RTOS scheduler.
-    // Spectrum mode runs uncapped for smooth sinc animation; all other modes target ~30 FPS.
-    // delay() yields to FreeRTOS idle task, feeds WDT, and allows WiFi task to run.
-    if (mode != PorkchopMode::SPECTRUM_MODE) {
-        static uint32_t lastFrameMs = 0;
-        uint32_t frameNow = millis();
-        uint32_t frameElapsed = frameNow - lastFrameMs;
-        if (frameElapsed < 33) {
-            delay(33 - frameElapsed);
-        }
-        lastFrameMs = millis();
-    }
 }
 
 void Display::requestTopBarMessage(const char* message, uint32_t durationMs) {
@@ -647,6 +668,8 @@ uint8_t Display::getShakeIntensity() {
 }
 
 void Display::pushAll() {
+    if (screenForcedOff) return;
+
     int offsetX = 0, offsetY = 0;
     if (screenShakeActive) {
         uint32_t elapsed = millis() - screenShakeStart;
@@ -1732,7 +1755,7 @@ void Display::showLevelUp(uint8_t oldLevel, uint8_t newLevel) {
     // Auto-dismiss after 2.5 seconds or on any key press
     // Re-render avatar each frame so spin/sparkle animations are visible
     uint32_t startTime = millis();
-    while ((millis() - startTime) < 2500) {
+    while (!screenForcedOff && (millis() - startTime) < 2500) {
         M5.update();
         M5Cardputer.update();
         if (M5Cardputer.Keyboard.isChange()) {
@@ -1808,7 +1831,7 @@ void Display::showClassPromotion(const char* oldClass, const char* newClass) {
     
     // Auto-dismiss after 2.5 seconds or on any key press
     uint32_t startTime = millis();
-    while ((millis() - startTime) < 2500) {
+    while (!screenForcedOff && (millis() - startTime) < 2500) {
         M5.update();
         M5Cardputer.update();
         SFX::update();  // Tick audio during wait
@@ -2964,6 +2987,36 @@ void Display::drawAboutScreen(M5Canvas& canvas) {
     canvas.drawString("[ENTER] ???", DISPLAY_W / 2, MAIN_H - 12);
 }
 
+static void tickTransferSound() {
+    uint64_t rxBytes = XferServer::getSessionRxBytes();
+    uint64_t txBytes = XferServer::getSessionTxBytes();
+    static uint64_t lastRxBytes = 0;
+    static uint64_t lastTxBytes = 0;
+    static uint32_t lastTickAt = 0;
+    static bool tickPending = false;
+
+    if (rxBytes < lastRxBytes || txBytes < lastTxBytes) {
+        lastRxBytes = rxBytes;
+        lastTxBytes = txBytes;
+        tickPending = false;
+    } else if (rxBytes != lastRxBytes || txBytes != lastTxBytes) {
+        lastRxBytes = rxBytes;
+        lastTxBytes = txBytes;
+        tickPending = true;
+    }
+
+    if (tickPending && XferServer::isRunning() && XferServer::isConnected()) {
+        uint32_t now = millis();
+        if (now - lastTickAt >= 250) {
+            if (!SFX::isPlaying()) {
+                SFX::play(SFX::TERMINAL_TICK);
+            }
+            lastTickAt = now;
+            tickPending = false;
+        }
+    }
+}
+
 void Display::drawFileTransferScreen(M5Canvas& canvas) {
     canvas.setTextColor(COLOR_FG);
     canvas.setTextDatum(top_center);
@@ -3067,40 +3120,35 @@ void Display::drawFileTransferScreen(M5Canvas& canvas) {
     canvas.drawString(txLine, DISPLAY_W / 2, 78);
     canvas.drawString(filesLine, DISPLAY_W / 2, 90);
 
-    static uint64_t lastRxBytes = 0;
-    static uint64_t lastTxBytes = 0;
-    static uint32_t lastTickAt = 0;
-    static bool tickPending = false;
+    tickTransferSound();
+}
 
-    if (rxBytes < lastRxBytes || txBytes < lastTxBytes) {
-        lastRxBytes = rxBytes;
-        lastTxBytes = txBytes;
-        tickPending = false;
-    } else if (rxBytes != lastRxBytes || txBytes != lastTxBytes) {
-        lastRxBytes = rxBytes;
-        lastTxBytes = txBytes;
-        tickPending = true;
+// Everything a frame does besides drawing. Sounds play with the screen off, and the
+// PigSync terminal logs state changes that would be gone by the time the screen wakes.
+void Display::updateScreenOff(PorkchopMode mode) {
+    if (usesAvatarWeather(mode)) {
+        Avatar::tickWaveSound();
+    } else if (mode == PorkchopMode::PIGSYNC_DEVICE_SELECT) {
+        pigsyncTermUpdateState();
+        pigsyncTermTick();
+    } else if (mode == PorkchopMode::XFER) {
+        tickTransferSound();
     }
+}
 
-    if (tickPending && XferServer::isRunning() && XferServer::isConnected()) {
-        uint32_t now = millis();
-        if (now - lastTickAt >= 250) {
-            if (!SFX::isPlaying()) {
-                SFX::play(SFX::TERMINAL_TICK);
-            }
-            lastTickAt = now;
-            tickPending = false;
-        }
-    }
+void Display::wakeScreen() {
+    screenForcedOff = false;
+    dimmed = false;
+    // The panel still holds the frame from when it went off: redraw before the backlight comes on
+    drawFrame(porkchop.getMode());
+    uint8_t brightness = Config::personality().brightness;
+    M5.Display.setBrightness(brightness * 255 / 100);
 }
 
 void Display::resetDimTimer() {
     lastActivityTime = millis();
     if (screenForcedOff) {
-        screenForcedOff = false;
-        dimmed = false;
-        uint8_t brightness = Config::personality().brightness;
-        M5.Display.setBrightness(brightness * 255 / 100);
+        wakeScreen();
         return;
     }
     if (dimmed) {
@@ -3112,17 +3160,15 @@ void Display::resetDimTimer() {
 }
 
 void Display::toggleScreenPower() {
-    screenForcedOff = !screenForcedOff;
-    if (screenForcedOff) {
+    if (!screenForcedOff) {
+        screenForcedOff = true;
         dimmed = true;
         M5.Display.setBrightness(0);
         return;
     }
 
-    dimmed = false;
     lastActivityTime = millis();
-    uint8_t brightness = Config::personality().brightness;
-    M5.Display.setBrightness(brightness * 255 / 100);
+    wakeScreen();
 }
 
 void Display::updateDimming() {

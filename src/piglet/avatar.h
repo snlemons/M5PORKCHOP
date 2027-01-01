@@ -75,6 +75,7 @@ public:
     // OUTGOING priority: active OUTGOING burst can't be overridden by INCOMING
     static void waveRipple(WaveMode mode, uint8_t intensity = 3);  // intensity: 1-5 rings
     static WaveMode getWaveMode() { return waveMode; }
+    static void tickWaveSound();  // Geiger clicks during a wave burst
 
     // Bird-wave collision check (called by Weather bird system)
     static bool checkBirdWaveCollision(int16_t bx, int16_t by);
