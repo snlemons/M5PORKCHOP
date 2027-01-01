@@ -106,7 +106,7 @@ void ChargingMode::start() {
         Serial.println("[CHARGING] BLE deinitialized");
     }
     
-    // Dim display to minimum
+    // Use charging mode's own low brightness
     Display::applyLitBrightness();
     
     // Initialize state
