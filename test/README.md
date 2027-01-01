@@ -65,6 +65,7 @@
     | test_string_escape/test_string_escape.cpp     | XML/CSV escaping (45 tests)|
     | test_feature_vector/test_feature_vector.cpp   | Feature mapping (27 tests)|
     | test_mac_utils/test_mac_utils.cpp             | MAC/PCAP/deauth (68 tests)|
+    | test_sd_driver/test_sd_driver.cpp             | lib/SD writes vs a fake card (15)|
     +-----------------------------------------------+---------------------------+
 
 
@@ -216,6 +217,10 @@
     The mocks don't simulate real behavior. They just provide enough
     type definitions and stubs that the code compiles. Real behavior
     testing happens on hardware.
+
+    The exception is test_sd_driver: it has its own simulated card, and its
+    stub headers live in its own folder so their names match the driver's
+    includes.
 
 
 --[ 7 - Coverage Requirements
