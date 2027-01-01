@@ -158,9 +158,11 @@ void ChargingMode::stop() {
     lastEstimateVoltage = 0.0f;
     lastEstimateMs = 0;
     
-    // Restore display brightness
-    uint8_t brightness = Config::personality().brightness;
-    M5.Display.setBrightness(brightness * 255 / 100);
+    // Restore display brightness, unless the screen was turned off (unplugging exits by itself)
+    if (!Display::isScreenOff()) {
+        uint8_t brightness = Config::personality().brightness;
+        M5.Display.setBrightness(brightness * 255 / 100);
+    }
     
     // Wake GPS if it was enabled
     if (gpsWasActive) {

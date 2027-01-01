@@ -2237,7 +2237,7 @@ static void drawCircleRing(M5Canvas& canvas, int16_t cx, int16_t cy,
     }
 }
 
-void Avatar::drawWaveRipples(M5Canvas& canvas, bool faceRight, int startX, int startY) {
+void Avatar::tickWaveSound() {
     if (waveMode == WaveMode::NONE) return;
 
     uint32_t now = millis();
@@ -2249,6 +2249,14 @@ void Avatar::drawWaveRipples(M5Canvas& canvas, bool faceRight, int startX, int s
         SFX::tone(freq, random(3, 8));
         nextGeigerClick = now + random(80, 300);
     }
+}
+
+void Avatar::drawWaveRipples(M5Canvas& canvas, bool faceRight, int startX, int startY) {
+    if (waveMode == WaveMode::NONE) return;
+
+    tickWaveSound();
+
+    uint32_t now = millis();
 
     // Gradual fade: after burst ends, suppress young rings over one cycle
     const uint16_t FADE_MS = 3600;
