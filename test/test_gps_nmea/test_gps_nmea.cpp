@@ -105,8 +105,8 @@ static char nmeaPop() {
 // ============================================================================
 
 void test_checksum_valid_gpgga(void) {
-    // Real GPGGA sentence: XOR of bytes between $ and * = 0x56
-    const char* s = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*47";
+    // Real GPGGA sentence: XOR of bytes between $ and * = 0x47
+    const char* s = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47";
     TEST_ASSERT_TRUE(validateNmeaChecksum(s, strlen(s)));
 }
 
@@ -123,8 +123,8 @@ void test_checksum_lowercase_hex(void) {
 }
 
 void test_checksum_corrupted_data(void) {
-    // Flip a byte — checksum should fail
-    const char* s = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*48";
+    // Valid sentence with the wrong checksum (48, should be 47)
+    const char* s = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*48";
     TEST_ASSERT_FALSE(validateNmeaChecksum(s, strlen(s)));
 }
 
@@ -144,7 +144,7 @@ void test_checksum_no_dollar(void) {
 }
 
 void test_checksum_invalid_hex(void) {
-    const char* s = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*XY";
+    const char* s = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*XY";
     TEST_ASSERT_FALSE(validateNmeaChecksum(s, strlen(s)));
 }
 
@@ -156,8 +156,8 @@ void test_checksum_empty_payload(void) {
 
 void test_checksum_minimal_valid(void) {
     // Minimal: $XXXXX*HH (7+ chars with valid XOR)
-    // Payload "ABCDE" XOR = 'A'^'B'^'C'^'D'^'E' = 0x41^0x42^0x43^0x44^0x45 = 0x01
-    const char* s = "$ABCDE*01";
+    // Payload "ABCDE" XOR = 'A'^'B'^'C'^'D'^'E' = 0x41^0x42^0x43^0x44^0x45 = 0x41
+    const char* s = "$ABCDE*41";
     TEST_ASSERT_TRUE(validateNmeaChecksum(s, strlen(s)));
 }
 
@@ -289,7 +289,7 @@ void test_ring_buffer_interleaved(void) {
 // Simulates extracting one sentence from a buffer of bytes
 void test_sentence_extraction_basic(void) {
     // Feed "$GPGGA,data*CS\r\n" and verify we get just the sentence
-    const char* raw = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*47\r\n";
+    const char* raw = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
 
     // Sentence assembly
     char sentence[96];
@@ -368,7 +368,7 @@ void test_sentence_extraction_rejects_overlong(void) {
 void test_sentence_extraction_multiple_in_stream(void) {
     // Two sentences back to back
     const char* stream =
-        "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*47\r\n"
+        "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"
         "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A\r\n";
 
     char sentence[96];
