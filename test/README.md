@@ -22,7 +22,7 @@
     4 - Test Coverage
     5 - Adding New Tests
     6 - Mocking Strategy
-    7 - Coverage Requirements
+    7 - Coverage
 
 
 --[ 1 - What is this
@@ -35,38 +35,37 @@
     needed. Just raw C++ getting poked with asserts until it proves it
     works.
 
-    370+ tests across 10 files. String validation, channel helpers, RSSI
-    conversion, time unit utilities, GPS distance, ML feature extraction,
-    beacon parsing, anomaly scoring, string escaping, feature vector 
-    mapping, classifier score normalization, MAC utilities, PCAP structure
-    validation, deauth frame construction, and the whole XP/leveling 
-    system. If you break something, you'll know before CI yells at you.
+    String validation, channel helpers, RSSI conversion, time units, GPS
+    distance, NMEA parsing, beacon parsing, string escaping, MAC utilities,
+    PCAP structure, deauth frames, handshake capture rules, SD card writes,
+    CPU clock policy, and the whole XP/leveling system. If you break
+    something, you'll know before CI yells at you.
 
 
 --[ 2 - Test Structure
 
     The test/ folder is laid out like this:
 
-    +-----------------------------------------------+---------------------------+
-    | Path                                          | What it does              |
-    +-----------------------------------------------+---------------------------+
-    | mocks/mock_arduino.h                          | Arduino type stubs        |
-    | mocks/mock_esp_wifi.h                         | ESP32 WiFi type stubs     |
-    | mocks/mock_preferences.h                      | NVS storage mock          |
-    | mocks/testable_functions.h                    | Pure functions to test    |
-    +-----------------------------------------------+---------------------------+
-    | test_xp/test_xp_levels.cpp                    | XP system (39 tests)      |
-    | test_distance/test_distance.cpp               | GPS distance (16 tests)   |
-    | test_features/test_feature_extraction.cpp     | ML features (27 tests)    |
-    | test_beacon/test_beacon_parsing.cpp           | Beacon parsing (19 tests) |
-    | test_classifier/test_heuristic_classifier.cpp | Anomaly scoring (26 tests)|
-    | test_classifier_scores/test_classifier_scores.cpp | Score normalization (43)|
-    | test_utils/test_utils.cpp                     | Utility functions (58 tests)|
-    | test_string_escape/test_string_escape.cpp     | XML/CSV escaping (45 tests)|
-    | test_feature_vector/test_feature_vector.cpp   | Feature mapping (27 tests)|
-    | test_mac_utils/test_mac_utils.cpp             | MAC/PCAP/deauth (68 tests)|
-    | test_sd_driver/test_sd_driver.cpp             | lib/SD writes vs a fake card (15)|
-    +-----------------------------------------------+---------------------------+
+    +---------------------------------------------------------+--------------------------+
+    | Path                                                    | What it does             |
+    +---------------------------------------------------------+--------------------------+
+    | mocks/mock_arduino.h                                    | Arduino type stubs       |
+    | mocks/mock_esp_wifi.h                                   | ESP32 WiFi type stubs    |
+    | mocks/mock_preferences.h                                | NVS storage mock         |
+    | mocks/testable_functions.h                              | Pure functions to test   |
+    +---------------------------------------------------------+--------------------------+
+    | test_beacon/test_beacon_parsing.cpp                     | Beacon parsing           |
+    | test_c5_uart_markers/test_c5_uart_markers.cpp           | C5 UART log markers      |
+    | test_cpu_clock/test_cpu_clock.cpp                       | CPU clock policy         |
+    | test_distance/test_distance.cpp                         | GPS distance             |
+    | test_gps_nmea/test_gps_nmea.cpp                         | NMEA checksums, fix gate |
+    | test_mac_utils/test_mac_utils.cpp                       | MAC/PCAP/deauth          |
+    | test_oink_capture_filters/test_oink_capture_filters.cpp | OINK capture rules       |
+    | test_sd_driver/test_sd_driver.cpp                       | lib/SD vs a fake card    |
+    | test_string_escape/test_string_escape.cpp               | XML/CSV escaping         |
+    | test_utils/test_utils.cpp                               | Utility functions        |
+    | test_xp/test_xp_levels.cpp                              | XP system                |
+    +---------------------------------------------------------+--------------------------+
 
 
     Each test lives in its own subdirectory so PlatformIO compiles them
@@ -87,7 +86,7 @@
         $ pio test -e native
 
         # Run specific test file
-        $ pio test -e native -f test_xp_levels
+        $ pio test -e native -f test_xp
 
         # Verbose output (see what's actually happening)
         $ pio test -e native -v
@@ -103,19 +102,12 @@
 
     GitHub Actions runs tests automatically on:
 
-        * Push to main or develop branches
-        * Pull requests to main
+        * Push to main
+        * Pull requests
 
-    CI workflow (.github/workflows/test.yml) does:
-
-        1. Builds native test environment
-        2. Runs all 230+ tests across 7 test files
-        3. Generates coverage report with lcov
-        4. Enforces 70% coverage threshold (drops below = fail)
-        5. Uploads HTML coverage report as artifact
-        6. Builds M5Cardputer firmware (compile check)
-
-    If tests fail, the merge is blocked. Fix your code.
+    The workflow (.github/workflows/test.yml) runs `pio test -e native`.
+    One failing test fails the job. Firmware builds are a separate workflow
+    (build.yml). CI doesn't measure coverage.
 
 
 --[ 4 - Test Coverage
@@ -132,14 +124,11 @@
     | Distance           | haversineMeters() GPS distance calc        |
     |                    | (edge cases: poles, meridian, equator)     |
     +--------------------+--------------------------------------------+
-    | Features           | isRandomizedMAC(), normalizeValue(),       |
-    |                    | parseBeaconInterval(), parseCapability()   |
+    | Features           | isRandomizedMAC(), parseBeaconInterval(),  |
+    |                    | parseCapability()                          |
     +--------------------+--------------------------------------------+
     | Beacon Parsing     | IE extraction, beacon frame building,      |
     |                    | malformed frame handling                   |
-    +--------------------+--------------------------------------------+
-    | Classifier         | anomalyScoreRSSI(), anomalyScoreBeacon(),  |
-    |                    | anomalyScoreEncryption(), anomalyScoreWPS()|
     +--------------------+--------------------------------------------+
     | Utilities          | SSID validation, channel/frequency math,   |
     |                    | RSSI quality, ms/TU time conversion        |
@@ -158,12 +147,12 @@
 
     Want to add tests? Good. Here's the ritual:
 
-        1. Create test_<module>.cpp in test/ folder
+        1. Create test/test_<module>/test_<module>.cpp (own subfolder)
 
         2. Include the essentials:
 
             #include <unity.h>
-            #include "mocks/testable_functions.h"
+            #include "../mocks/testable_functions.h"
 
         3. Add setup/teardown (even if empty):
 
@@ -211,7 +200,6 @@
     testable_functions.h
         Pure functions extracted from core modules
         calculateLevel(), haversineMeters(), isRandomizedMAC()
-        All the anomalyScore*() functions
         Beacon parsing utilities
 
     The mocks don't simulate real behavior. They just provide enough
@@ -223,22 +211,10 @@
     includes.
 
 
---[ 7 - Coverage Requirements
+--[ 7 - Coverage
 
-    +---------------+------------------------------------------------+
-    | Threshold     | 70% line coverage                              |
-    | Enforcement   | CI fails if coverage drops below               |
-    | Reports       | HTML uploaded as GitHub Actions artifact       |
-    | Tool          | lcov (Linux only)                              |
-    +---------------+------------------------------------------------+
-
-    If you add code that drops coverage below 70%, either:
-
-        a) Write tests for the new code
-        b) Mark truly untestable code appropriately
-        c) Argue convincingly in the PR why it's fine
-
-    Option (c) rarely works. Write the tests.
+    Aim for 70% line coverage. CI doesn't check it, so run
+    `pio test -e native_coverage` and read the result with lcov (Linux only).
 
 
 ==[EOF]==
