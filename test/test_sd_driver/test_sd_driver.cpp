@@ -301,6 +301,10 @@ void test_single_write_fails_without_a_reply(void) {
     checkSingleFailsAtOnce(0xFF);
 }
 
+void test_single_write_fails_on_unknown_reply(void) {
+    checkSingleFailsAtOnce(0x0F);  // well formed (xxx0sss1), but not a code the card should send
+}
+
 // A rejected block fails the whole write with no resend, and leaves the card usable.
 static void checkMultiRejected(uint8_t token) {
     for (int block = 0; block < 8; block++) {
@@ -324,6 +328,10 @@ void test_multi_write_fails_on_crc_error(void) {
 
 void test_multi_write_fails_on_write_error(void) {
     checkMultiRejected(0x0D);
+}
+
+void test_multi_write_fails_without_a_reply(void) {
+    checkMultiRejected(0xFF);
 }
 
 // ============================================================================
@@ -369,8 +377,10 @@ int main(int argc, char** argv) {
     RUN_TEST(test_single_write_gives_up_after_three_crc_errors);
     RUN_TEST(test_single_write_fails_on_write_error);
     RUN_TEST(test_single_write_fails_without_a_reply);
+    RUN_TEST(test_single_write_fails_on_unknown_reply);
     RUN_TEST(test_multi_write_fails_on_crc_error);
     RUN_TEST(test_multi_write_fails_on_write_error);
+    RUN_TEST(test_multi_write_fails_without_a_reply);
     RUN_TEST(test_bad_status_fails_the_write);
     RUN_TEST(test_card_stuck_after_stop);
     RUN_TEST(test_card_stuck_after_block);
